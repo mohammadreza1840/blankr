@@ -12,8 +12,8 @@ use blankr_recorder::{Area, Display, Event, format_elapsed};
 use blankr_store::privacy::{self, TextRules};
 use blankr_store::{Clipboard, Hotkey, Notes, Settings, Tab, now};
 use blankr_ui::mac::{
-    Prefs, after, bundle_id, data_directory, mtm, ns, observe, post, rect, symbol, timer, use_appearance,
-    user_directory,
+    Prefs, after, bundle_id, colored_symbol, data_directory, mtm, ns, observe, post, rect, symbol, timer,
+    use_appearance, user_directory,
 };
 use blankr_ui::{keys, messages, product, save_look, saved_look};
 use dispatch2::DispatchQueue;
@@ -335,6 +335,10 @@ impl App {
                 if path.ends_with("-picker.png") {
                     if let Some(picker) = app.picker.borrow().as_ref() {
                         blankr_ui::mac::snapshot(picker.view(), &path);
+                    }
+                } else if path.ends_with("-status.png") {
+                    if let Some(button) = app.status.button(mtm()) {
+                        blankr_ui::mac::snapshot(&button, &path);
                     }
                 } else if path.ends_with("-recorder.png") {
                     blankr_ui::mac::snapshot(ui.recorder.page(), &path);
@@ -1002,10 +1006,12 @@ impl App {
         let weight = unsafe { NSFontWeightMedium };
         let time = format_elapsed(capture.elapsed());
         self.status.setLength(NSVariableStatusItemLength);
-        button.setImage(symbol(name, 15.0, weight).as_deref());
+        // A red dot, or white pause bars on orange.
+        let (white, red, orange) = (NSColor::whiteColor(), NSColor::systemRedColor(), NSColor::systemOrangeColor());
+        let colors: &[&NSColor] = if paused { &[&white, &orange] } else { &[&red] };
+        button.setContentTintColor(None);
+        button.setImage(colored_symbol(name, 15.0, weight, colors).as_deref());
         button.setImagePosition(NSCellImagePosition::ImageLeading);
-        let tint = if paused { NSColor::systemOrangeColor() } else { NSColor::systemRedColor() };
-        button.setContentTintColor(Some(&tint));
         // Digits of one width, so the menu bar doesn't shift every second.
         button.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(12.0, weight)));
         button.setTitle(&ns(&format!(" {time}")));

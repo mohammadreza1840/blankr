@@ -9,6 +9,7 @@ crates/
   store      The panel's data: notes, clipboard history, settings, privacy rules (SQLite)
   ui         Small helpers over AppKit (macOS) and Win32 (Windows); which product is running
   monitor    The System Monitor: reading the computer, history, and the page's layout
+  recorder   The Screen Recorder: capture, encoding, files, wording      src/mac.rs, src/win
   editor     The text editor                      src/mac, src/win
   panel      The menu bar / tray panel, a library src/mac, src/win
   panel-app  blankr.'s own panel program: a few lines that run the library
@@ -36,6 +37,9 @@ The panel runs all the time, so it holds only what it needs. It uses little memo
 | Custom surfaces | AppKit drawing | Direct2D and DirectWrite |
 | Glass | `NSGlassEffectView`, or `NSVisualEffectView` before macOS 26 | DWM system backdrop |
 | Keep Awake | Power assertions | Power requests |
+| Screen capture | ScreenCaptureKit | Windows Graphics Capture, scaled with Direct2D |
+| Video encoding | AVAssetWriter (hardware H.264) | Media Foundation sink writer (hardware H.264 where present) |
+| Leaving the panel out of videos | The capture filter excludes the panel's process | `SetWindowDisplayAffinity` on its windows |
 | Cleaning Mode | Event tap | Low-level keyboard and mouse hooks |
 
 Behaviour lives in `core` and `store` where it can be tested; the platform folders translate it into native controls. The two panel folders have matching file names, so a change to one shows where the other needs it.
@@ -49,6 +53,12 @@ The system draws the blur itself (`ui/src/mac/glass.rs`, `ui/src/win/glass.rs`),
 ## System Monitor
 
 `monitor` reads the computer only when the panel asks, which it does every two seconds while the tab is on screen and never otherwise. Slow-changing values are read less often. The library also decides where every gauge, chart and line of text goes (`scene.rs`); each platform only paints those shapes, so both show the same page.
+
+## Screen Recorder
+
+`recorder` is self-contained: it knows nothing about the panel. `lib.rs` holds what both systems share (sizes, file names, timing, safe delivery of files), `session.rs` the state a panel shows, and `text.rs` the wording. The panel adds only the tab, the area picker and the recording indicator.
+
+A recording is written to **Recordings in progress** in the app's data folder in a form that stays readable if the program dies (a fragmented QuickTime file on macOS, a fragmented MP4 on Windows). When it ends, the pictures are copied, without encoding them again, into an ordinary MP4 that is moved to the Desktop under a name that doesn't exist yet. Only then is the unfinished file removed. Leftovers are saved at the next start. Nothing is held while nothing records: no stream, no encoder and no thread.
 
 ## Adding a utility to the "Other" tab
 
@@ -64,7 +74,9 @@ Keep all of these when changing it: a time limit that always applies; a keyboard
 
 ## Testing
 
-Builds with the `test-hooks` feature read `BLANKR_TEST_DIR` (and on macOS a separate bundle id), keep all data there, open without taking focus, and never block real input. Release builds contain none of this. `scripts/test-windows.ps1` drives the Windows app this way.
+Builds with the `test-hooks` feature read `BLANKR_TEST_DIR` (and on macOS a separate bundle id), keep all data there, open without taking focus, and never block real input. Release builds contain none of this. `scripts/test-windows.ps1` drives the Windows app this way, including real recordings of a build machine's screen into a test folder; `cargo run -p blankr-recorder --example record` records on either system without the panel.
+
+When testing the recorder on your own Mac, set `CFFIXED_USER_HOME` to a scratch folder and `BLANKR_TEST_DESKTOP_ONLY=1`, which records only the wallpaper and Dock.
 
 ## Dependencies
 

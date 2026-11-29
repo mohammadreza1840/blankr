@@ -6,7 +6,7 @@
 |---|---|---|
 | What it is | Text editor with the productivity panel inside | The panel on its own |
 | Editor | Yes | No |
-| Panel: Quick Notes, Clipboard History, System Monitor, Other | Yes | Yes |
+| Panel: Quick Notes, Clipboard History, System Monitor, Screen Recorder, Other | Yes | Yes |
 | Name, icon, app id, version, releases | Its own | Its own |
 | App id | `com.blankr.app` | `com.buddi.app` |
 
@@ -14,7 +14,7 @@
 
 ## The rule that keeps them together
 
-The panel's code lives **only here** (`crates/core`, `store`, `ui`, `monitor`, `panel`). buddi is a thin product that builds `crates/panel` from this repository at a pinned commit.
+The panel's code lives **only here** (`crates/core`, `store`, `ui`, `monitor`, `recorder`, `panel`). buddi is a thin product that builds `crates/panel` from this repository at a pinned commit.
 
 Every panel feature, fix, improvement or optimisation reaches both products:
 
@@ -48,6 +48,7 @@ Visitors download from GitHub Releases, and the owner's website links to the fil
 ## Safety
 
 - Test a Mac copy under a separate bundle id. Never change the system appearance, start a real event tap or keyboard hook, take focus or cover the user's work on their computer.
+- Recorder tests on someone's computer must not capture what is on their screen or write to their Desktop: use `CFFIXED_USER_HOME` and `BLANKR_TEST_DESKTOP_ONLY=1` (test builds only).
 - Test hooks (`test-hooks` feature) must never ship.
 - Never delete or overwrite people's notes, history or settings. Uninstallers keep them.
 - Keep downloads and build output inside the project folder (`scripts/cargo.sh`, not plain `cargo`, on macOS), and leave no copies, caches or test builds elsewhere on the computer.

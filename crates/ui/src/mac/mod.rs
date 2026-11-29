@@ -166,6 +166,16 @@ pub fn symbol(name: &str, size: f64, weight: NSFontWeight) -> Option<Retained<NS
     image.imageWithSymbolConfiguration(&configuration)
 }
 
+/// A symbol that keeps its own colors, also in the menu bar, which otherwise draws
+/// pictures in its text color. The first color is for the symbol's foremost layer.
+pub fn colored_symbol(name: &str, size: f64, weight: NSFontWeight, colors: &[&NSColor]) -> Option<Retained<NSImage>> {
+    let colors = NSArray::from_slice(colors);
+    let palette = NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
+    let image = symbol(name, size, weight)?.imageWithSymbolConfiguration(&palette)?;
+    image.setTemplate(false);
+    Some(image)
+}
+
 /// A one-line label that truncates at the end.
 pub fn label(text: &str, font: &NSFont, color: &NSColor) -> Retained<NSTextField> {
     let label = NSTextField::labelWithString(&ns(text), mtm());

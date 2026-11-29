@@ -536,17 +536,28 @@ function New-Video($before) {
     if ($found) { Videos | Where-Object { $_ -notin $before } | Select-Object -First 1 }
 }
 
+# Read from the MP4 itself: its index comes first, with the length in "mvhd" and the
+# picture's size at the end of "tkhd".
 function Video-Facts([string] $video) {
-    if ($RecorderTool) {
-        $parts = (& $RecorderTool $video describe) -split " "
-        return [pscustomobject]@{ Width = [int]$parts[0]; Height = [int]$parts[1]; Seconds = [double]$parts[2] }
+    $bytes = [System.IO.File]::ReadAllBytes($video)
+    $letters = [System.Text.Encoding]::GetEncoding(28591).GetString($bytes)   # One character a byte.
+    $number = {
+        param([int] $at, [int] $count)
+        $value = 0L
+        for ($i = 0; $i -lt $count; $i++) { $value = $value * 256 + $bytes[$at + $i] }
+        $value
     }
-    $folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $video))
-    $item = $folder.ParseName((Split-Path -Leaf $video))
+    $movie = $letters.IndexOf("mvhd", [System.StringComparison]::Ordinal) + 4
+    $track = $letters.IndexOf("tkhd", [System.StringComparison]::Ordinal) - 4
+    if ($movie -lt 4 -or $track -lt 0) { return [pscustomobject]@{ Width = 0; Height = 0; Seconds = 0.0 } }
+    $long = $bytes[$movie] -eq 1
+    $scale = & $number ($movie + $(if ($long) { 20 } else { 12 })) 4
+    $length = & $number ($movie + $(if ($long) { 24 } else { 16 })) $(if ($long) { 8 } else { 4 })
+    $end = $track + (& $number $track 4)
     [pscustomobject]@{
-        Width = [int]$item.ExtendedProperty("System.Video.FrameWidth")
-        Height = [int]$item.ExtendedProperty("System.Video.FrameHeight")
-        Seconds = [double]$item.ExtendedProperty("System.Media.Duration") / 1e7
+        Width = [int](& $number ($end - 8) 2)
+        Height = [int](& $number ($end - 4) 2)
+        Seconds = [math]::Round($length / $scale, 2)
     }
 }
 

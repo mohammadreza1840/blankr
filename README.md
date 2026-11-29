@@ -53,9 +53,19 @@ An icon in the macOS menu bar or the Windows system tray opens a small panel. It
 | **Quick Notes** | Notes that save as you type. |
 | **Clipboard History** | Searchable history of text, images and files, with pins, limits, and excluded apps. Off until you turn it on. |
 | **System Monitor** | Processor, memory, network, storage, graphics, battery, temperature and system details, with gauges and live charts. It reads the computer only while you are looking. |
+| **Screen Recorder** | Record the entire screen or a selected area to an MP4 on your Desktop. |
 | **Other** | **Keep Awake** stops the screen turning off and the computer sleeping on its own. **Cleaning Mode** switches the keyboard (and optionally the pointer) off for up to five minutes while you wipe them. |
 
 Computers differ in what they report; the monitor says **Not available** rather than guess. macOS has no public interface for temperatures, and many Windows PCs report none without extra drivers.
+
+### Screen Recorder
+
+1. Open the **Screen Recorder** tab. Choose **Entire screen** or **Selected area**, and the display if you have more than one.
+2. Click **Record** (or **Select area**, drag a rectangle, then press Return / Enter).
+3. Pause or stop from the panel, from the timer in the macOS menu bar, or from the small floating bar and tray icon on Windows.
+4. The video is on your Desktop, named like `blankr. recording 2026-11-30 at 14.05.09.mp4`.
+
+There are no settings: videos are H.264 MP4 at 30 frames a second, up to **1440p** (smaller screens and areas are not enlarged), **without sound**. The panel and its controls are left out of the video. A recording is saved if you quit, lock the screen or the computer sleeps, and one cut off by a crash or power cut is recovered the next time the panel starts. Recording uses the system's own capture and hardware video encoder, and nothing runs when you are not recording.
 
 | Default shortcut | macOS | Windows |
 |---|---|---|
@@ -83,22 +93,24 @@ Windows stay solid while **Reduce transparency** (macOS) is on, or while **Trans
 
 ## Privacy
 
-Everything stays on your computer. blankr. makes no network connections of its own; a Markdown preview may load images the document links to. Clipboard history skips copies that apps mark as private, password managers, and text that looks like a password or access key. That last check is a safety net and cannot catch everything. History is stored unencrypted in your user folder, readable only by your account.
+Everything stays on your computer. blankr. makes no network connections of its own, recordings included; a Markdown preview may load images the document links to. Clipboard history skips copies that apps mark as private, password managers, and text that looks like a password or access key. That last check is a safety net and cannot catch everything. History is stored unencrypted in your user folder, readable only by your account.
 
 | Data | macOS | Windows |
 |---|---|---|
 | Tabs, preferences, panel notes and history | `~/Library/Application Support/Blankr` (editor preferences in `defaults`, domain `com.blankr.app`) | `%APPDATA%\Blankr` |
+| Screen recordings | Your Desktop (while recording: `Recordings in progress` in the folder above) | The same |
 
 ## Permissions and limits
 
 | Feature | macOS | Windows |
 |---|---|---|
+| Screen Recorder | Needs **Screen & System Audio Recording** permission (then reopen the panel), and asks once to use the Desktop | Windows 10 version 1903 or later. Leaving the panel out of videos needs version 2004; Windows 10 may draw a yellow border around what is recorded |
 | Paste straight from history | Needs **Accessibility** permission | Not into apps run as administrator |
 | Clipboard history | macOS may ask to allow reading the clipboard | No permission needed |
 | Cleaning Mode | Needs **Accessibility** permission. Cannot block the power / Touch ID button; some trackpad gestures may still work; no way to switch off a Touch Bar | Cannot block Ctrl+Alt+Del, Win+L, the power button or keys handled by the keyboard itself |
 | Keep Awake | Closing the lid or choosing Sleep still sleeps | The same; on some laptops running on battery, Windows ends the request about five minutes after its sleep timeout |
 
-Because builds are signed ad hoc, macOS may ask for Accessibility permission again after an update.
+Because builds are signed ad hoc, macOS may ask for the Accessibility and Screen Recording permissions again after an update. If a permission looks switched on but doesn't work, remove the entry in System Settings and add it again.
 
 ## Build from source
 
