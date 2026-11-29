@@ -28,10 +28,14 @@ fn launch(show: Option<&str>) {
     let configuration = NSWorkspaceOpenConfiguration::configuration();
     configuration.setActivates(false);
     configuration.setAddsToRecentItems(false);
-    // A test copy running in a scratch home hands that home to its helper.
-    if let Some(home) = std::env::var_os("CFFIXED_USER_HOME") {
-        let value = ns(&home.to_string_lossy());
-        configuration.setEnvironment(&NSDictionary::from_slices(&[&*ns("CFFIXED_USER_HOME")], &[&*value]));
+    // A test copy running in a scratch home hands that setup to its helper.
+    let handed_on: Vec<_> = ["CFFIXED_USER_HOME", "BLANKR_TEST_PASTEBOARD"]
+        .into_iter()
+        .filter_map(|name| Some((ns(name), ns(&std::env::var_os(name)?.to_string_lossy()))))
+        .collect();
+    if !handed_on.is_empty() {
+        let (names, values): (Vec<_>, Vec<_>) = handed_on.iter().map(|(n, v)| (&**n, &**v)).unzip();
+        configuration.setEnvironment(&NSDictionary::from_slices(&names, &values));
     }
     if let Some(tab) = show {
         let arguments = [ns("--show"), ns(tab)];
