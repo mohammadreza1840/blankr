@@ -6,14 +6,14 @@ use std::rc::Rc;
 use blankr_core::theme::{
     ACCENT, CHROME, IDLE_TAB, Rgba, SECONDARY_TEXT, SELECTED_TAB, SEPARATOR, TERTIARY_TEXT, TEXT,
 };
-use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use blankr_ui::win::windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use blankr_ui::win::windows::Win32::Graphics::Gdi::{CreateFontW, DeleteObject, HFONT};
 use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::windows::core::{HSTRING, w};
 use blankr_ui::win::{
-    Align, Button, ButtonState, Canvas, Font, Surface, after, blend, create_control, destroy, focus, invalidate, send,
-    set_colors, set_window_text, show, subclass, text_width, themed, tooltip, window_text,
+    Align, Button, ButtonState, Canvas, Font, Surface, after, blend, create_control, destroy, focus, frame_fill, ink,
+    invalidate, send, set_colors, set_window_text, show, subclass, text_width, themed, tooltip, window_text,
 };
 
 /// What one tab shows.
@@ -36,15 +36,19 @@ struct Look {
 }
 
 impl Look {
-    fn background(&self) -> Rgba {
-        let chrome = themed(CHROME);
+    /// The translucent color that marks a tab.
+    fn tint(&self) -> Rgba {
         if self.selected.get() {
-            let base = blend(themed(SELECTED_TAB), chrome);
             let accent = themed(ACCENT);
-            blend(Rgba { a: 0.12, ..accent }, base)
+            blend(Rgba { a: 0.12, ..accent }, themed(SELECTED_TAB))
         } else {
-            blend(themed(IDLE_TAB), chrome)
+            themed(IDLE_TAB)
         }
+    }
+
+    /// The tint over the bar, as the buttons inside the tab paint it.
+    fn background(&self) -> Rgba {
+        blend(self.tint(), frame_fill())
     }
 }
 
@@ -84,7 +88,7 @@ fn paint_symbol(canvas: &Canvas, state: ButtonState, background: Rgba, glyph: &s
         let strength = if state.pressed { 0.12 } else { 0.07 };
         canvas.round(canvas.bounds(), size * 0.45, Rgba { a: strength, ..themed(TEXT) });
     }
-    canvas.text(glyph, canvas.bounds(), &blankr_ui::win::icon_font(size), tint, Align::Center);
+    canvas.text(glyph, canvas.bounds(), &blankr_ui::win::icon_font(size), ink(tint), Align::Center);
 }
 
 impl TabBar {
@@ -99,17 +103,17 @@ impl TabBar {
         let view = Surface::new(
             parent,
             |canvas| {
-                canvas.fill(canvas.bounds(), themed(CHROME));
+                canvas.fill(canvas.bounds(), frame_fill());
                 let mut line = canvas.bounds();
                 line.top = line.bottom - 1;
-                canvas.fill(line, blend(themed(SEPARATOR), themed(CHROME)));
+                canvas.fill(line, blend(themed(SEPARATOR), frame_fill()));
             },
             |_, _, _, _| None,
         );
         let wheel = state.clone();
         let strip = Surface::new(
             view.hwnd,
-            |canvas| canvas.fill(canvas.bounds(), themed(CHROME)),
+            |canvas| canvas.fill(canvas.bounds(), frame_fill()),
             move |hwnd, message, wparam: WPARAM, _: LPARAM| {
                 if message != WM_MOUSEWHEEL && message != 0x020E {
                     return None;
@@ -125,7 +129,7 @@ impl TabBar {
             let state = state.clone();
             move |canvas, button| {
                 let scale = state.scale.get();
-                paint_symbol(canvas, button, themed(CHROME), "\u{E710}", 12.0 * scale, themed(SECONDARY_TEXT));
+                paint_symbol(canvas, button, frame_fill(), "\u{E710}", 12.0 * scale, themed(SECONDARY_TEXT));
             }
         })
         .on_click(|| {
@@ -196,10 +200,11 @@ impl TabBar {
             self.strip.hwnd,
             move |canvas| {
                 let scale = painted.scale.get();
-                canvas.fill(canvas.bounds(), themed(CHROME));
-                canvas.round(canvas.bounds(), 5.0 * scale, painted.background());
+                // The tab's tint is laid over the bar once; `background` includes both.
+                canvas.fill(canvas.bounds(), frame_fill());
+                canvas.round(canvas.bounds(), 5.0 * scale, painted.tint());
                 if painted.selected.get() {
-                    let line = blend(themed(SEPARATOR), themed(CHROME));
+                    let line = blend(themed(SEPARATOR), frame_fill());
                     canvas.outline(canvas.bounds(), 5.0 * scale, line, 1.0);
                 }
             },
@@ -220,7 +225,7 @@ impl TabBar {
             canvas.fill(canvas.bounds(), painted.background());
             let font = if selected { Font::semibold(12.0 * scale) } else { Font::ui(12.0 * scale) };
             let color = themed(if selected { TEXT } else { SECONDARY_TEXT });
-            canvas.text(&painted.title.borrow(), canvas.bounds(), &font, color, Align::Left);
+            canvas.text(&painted.title.borrow(), canvas.bounds(), &font, ink(color), Align::Left);
         });
         let (one, two) = (info.id.clone(), info.id.clone());
         let title = title
@@ -292,7 +297,12 @@ impl TabBar {
         let Some(chip) = chip else { return };
         let scale = self.state.scale.get();
         let style = ES_AUTOHSCROLL as u32 | WS_VISIBLE.0;
-        let field = create_control(w!("EDIT"), "", style, WINDOW_EX_STYLE::default(), chip.view.hwnd);
+        // Its own layer, so Windows draws its text solidly over glass.
+        let field = create_control(w!("EDIT"), "", style, WS_EX_LAYERED, chip.view.hwnd);
+        // SAFETY: a fully opaque layered child of this program.
+        unsafe {
+            let _ = SetLayeredWindowAttributes(field, COLORREF(0), 255, LWA_ALPHA);
+        }
         // SAFETY: a font owned by the tab bar until the next rename.
         unsafe {
             let old = self.state.font.get();
@@ -318,7 +328,8 @@ impl TabBar {
             self.state.font.set(font.0 as isize);
             send(field, WM_SETFONT, font.0 as usize, 1);
         }
-        set_colors(field, themed(TEXT), chip.look.background());
+        let solid = blend(chip.look.tint(), themed(CHROME));
+        set_colors(field, themed(TEXT), solid);
         let hint = HSTRING::from("Untitled");
         // EM_SETCUEBANNER: grey text shown while empty.
         send(field, 0x1501, 1, hint.as_ptr() as isize);

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSColor, NSCompositingOperation, NSRectFillUsingOperation, NSView};
+use objc2_app_kit::{NSBezierPath, NSColor, NSCompositingOperation, NSRectFillUsingOperation, NSView};
 use objc2_foundation::{NSRect, NSSize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub struct Ivars {
     fill: OnceCell<Retained<NSColor>>,
     edges: RefCell<Vec<Edge>>,
     layout: RefCell<Option<Layout>>,
+    /// The corner radius of a hairline drawn around the view.
+    outline: OnceCell<f64>,
 }
 
 define_class!(
@@ -44,6 +46,12 @@ define_class!(
             if let Some(fill) = self.ivars().fill.get() {
                 fill.setFill();
                 NSRectFillUsingOperation(dirty, NSCompositingOperation::SourceOver);
+            }
+            if let Some(&radius) = self.ivars().outline.get() {
+                let bounds = self.bounds();
+                let inner = crate::mac::rect(0.5, 0.5, bounds.size.width - 1.0, bounds.size.height - 1.0);
+                crate::mac::separator().setStroke();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inner, radius, radius).stroke();
             }
             let edges = self.ivars().edges.borrow();
             if edges.is_empty() {
@@ -82,6 +90,12 @@ impl Backdrop {
         // Content may not draw over neighbouring chrome.
         this.setClipsToBounds(true);
         this
+    }
+
+    /// Frames the view with a rounded hairline.
+    pub fn outline(&self, radius: f64) {
+        let _ = self.ivars().outline.set(radius);
+        self.setNeedsDisplay(true);
     }
 
     pub fn on_layout(&self, layout: impl Fn(&Backdrop) + 'static) {

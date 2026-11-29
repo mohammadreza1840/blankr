@@ -12,7 +12,8 @@ pub const PANEL_SUFFIX: &str = ".panel";
 
 /// Preference keys both programs use.
 pub mod keys {
-    pub const DARK_MODE: &str = "isDarkMode";
+    /// How see-through both programs' windows are, from 0 (solid) to 100.
+    pub const GLASS_TRANSPARENCY: &str = "glassTransparency";
     /// The menu bar / tray helper is wanted.
     pub const RUN_IN_BACKGROUND: &str = "runInBackground";
     /// The version of the helper that is running, so the editor can replace an old one.
@@ -25,8 +26,8 @@ pub mod messages {
     pub const SHOW_PANEL: &str = "showPanel";
     /// Editor → helper.
     pub const QUIT_PANEL: &str = "quitPanel";
-    /// Either way: the light/dark choice changed.
-    pub const THEME_CHANGED: &str = "themeChanged";
+    /// Helper → editor: the glass transparency changed. The value is the new percentage.
+    pub const APPEARANCE_CHANGED: &str = "appearanceChanged";
     /// Helper → editor: "run in menu bar" was switched.
     pub const BACKGROUND_CHANGED: &str = "backgroundChanged";
 }

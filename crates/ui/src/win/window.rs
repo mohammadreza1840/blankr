@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use blankr_core::theme::{Pair, Rgba};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HBRUSH, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RDW_ALLCHILDREN,
     RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
@@ -22,7 +21,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PCSTR, PCWSTR, w};
+use windows::core::{HSTRING, PCSTR, PCWSTR, w};
 
 use super::wide;
 
@@ -394,12 +393,6 @@ pub fn themed(pair: Pair) -> Rgba {
     pair.get(dark())
 }
 
-/// A translucent color laid over a solid one, for controls that need a solid color.
-pub fn blend(over: Rgba, under: Rgba) -> Rgba {
-    let mix = |o: u8, u: u8| (f32::from(o) * over.a + f32::from(u) * (1.0 - over.a)).round() as u8;
-    Rgba { r: mix(over.r, under.r), g: mix(over.g, under.g), b: mix(over.b, under.b), a: 1.0 }
-}
-
 pub fn colorref(color: Rgba) -> COLORREF {
     COLORREF(u32::from(color.r) | u32::from(color.g) << 8 | u32::from(color.b) << 16)
 }
@@ -427,29 +420,6 @@ fn set_menu_theme(dark: bool) {
 pub fn set_dark_mode(on: bool) {
     DARK.with(|d| d.set(on));
     set_menu_theme(on);
-}
-
-/// Matches a window's title bar to the theme.
-pub fn style_title_bar(hwnd: HWND) {
-    let on = BOOL::from(dark());
-    // The title bar shares the chrome's color, so it and the tab bar read as one surface.
-    // (Windows 11; earlier versions ignore it.)
-    let caption = colorref(themed(blankr_core::theme::CHROME));
-    // SAFETY: a BOOL and a COLORREF attribute.
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            std::ptr::from_ref(&on).cast(),
-            size_of::<BOOL>() as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_CAPTION_COLOR,
-            std::ptr::from_ref(&caption).cast(),
-            size_of::<COLORREF>() as u32,
-        );
-    }
 }
 
 /// Replaces the clipboard with plain text.

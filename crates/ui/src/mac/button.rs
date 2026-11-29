@@ -45,6 +45,7 @@ pub struct Ivars {
     text: OnceCell<Retained<NSTextField>>,
     action: RefCell<Option<Action>>,
     active: Cell<bool>,
+    framed: Cell<bool>,
     disabled: Cell<bool>,
     pressed: Cell<bool>,
 }
@@ -67,6 +68,11 @@ define_class!(
         fn draw_rect(&self, _dirty: NSRect) {
             let ivars = self.ivars();
             let bounds = self.bounds();
+            if ivars.framed.get() {
+                let inner = super::rect(0.5, 0.5, bounds.size.width - 1.0, bounds.size.height - 1.0);
+                super::separator().setStroke();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inner, 6.0, 6.0).stroke();
+            }
             if ivars.active.get()
                 && let Some(style) = ivars.style.borrow().as_ref()
             {
@@ -190,6 +196,12 @@ impl IconButton {
             layer.addAnimation_forKey(&fade, Some(&ns("active")));
         }
         self.apply_tint();
+        self.setNeedsDisplay(true);
+    }
+
+    /// Draws a hairline around the button, like a key cap.
+    pub fn set_framed(&self) {
+        self.ivars().framed.set(true);
         self.setNeedsDisplay(true);
     }
 

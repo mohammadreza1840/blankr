@@ -209,9 +209,14 @@ fn observe_system(delegate: &Delegate) {
             None,
         );
     }
-    blankr_ui::mac::observe(messages::THEME_CHANGED, |_| {
-        with(App::reload_theme);
+    blankr_ui::mac::observe(messages::APPEARANCE_CHANGED, |value| {
+        with(|app| app.apply_appearance(value.parse().ok()));
     });
+    blankr_ui::mac::on_display_options_changed(|| {
+        with(App::refresh_glass);
+    });
+    #[cfg(feature = "test-hooks")]
+    blankr_ui::mac::observe("testAppearance", |value| blankr_ui::mac::force_appearance(value == "dark"));
 }
 
 /// Which zoom a key press means: ⌘ with = or +, - or _, or 0, on either keyboard.
@@ -279,6 +284,10 @@ pub fn run() {
     let mtm = MainThreadMarker::new().expect("main thread");
     let application = NSApplication::sharedApplication(mtm);
     NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+    #[cfg(feature = "test-hooks")]
+    if let Ok(appearance) = std::env::var("BLANKR_TEST_APPEARANCE") {
+        blankr_ui::mac::force_appearance(appearance == "dark");
+    }
     // SAFETY: plain NSObject initialization.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     application.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));

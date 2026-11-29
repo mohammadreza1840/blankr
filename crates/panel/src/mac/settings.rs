@@ -3,14 +3,14 @@
 use std::cell::Cell;
 
 use blankr_store::Sort;
-use blankr_ui::mac::{Backdrop, IconButton, Style, font, label, mtm, ns, rect};
+use blankr_ui::mac::{Backdrop, IconButton, Style, font, label, mtm, ns, rect, reduce_transparency};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlStateValueOn,
-    NSFontWeightRegular, NSFontWeightSemibold, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSSlider,
-    NSTextAlignment, NSTextDelegate, NSTextField, NSTextView, NSTextViewDelegate, NSView,
+    NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSModalResponseOK, NSOpenPanel, NSPopUpButton,
+    NSScrollView, NSSlider, NSTextAlignment, NSTextDelegate, NSTextField, NSTextView, NSTextViewDelegate, NSView,
 };
 use objc2_foundation::{NSArray, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSURL};
 
@@ -76,7 +76,7 @@ define_class!(
         fn transparency(&self, slider: &NSSlider) {
             let percent = slider.doubleValue().round().clamp(0.0, 100.0) as u8;
             super::with(|app| {
-                app.change_settings(|s| s.transparency = percent);
+                app.choose_transparency(percent);
                 app.with_settings_view(|view| view.show_transparency(percent));
             });
         }
@@ -123,7 +123,7 @@ impl Column<'_> {
     fn heading(&mut self, text: &str) {
         self.y += 14.0;
         // SAFETY: AppKit's weight constant.
-        let heading = label(text, &font(11.0, unsafe { NSFontWeightSemibold }), &NSColor::secondaryLabelColor());
+        let heading = label(text, &font(12.0, unsafe { NSFontWeightSemibold }), &NSColor::secondaryLabelColor());
         self.place(&heading, LEFT, INNER, 15.0);
         self.y += 22.0;
     }
@@ -247,8 +247,10 @@ impl Column<'_> {
         });
         let tint = if recording { NSColor::controlAccentColor() } else { NSColor::labelColor() };
         // SAFETY: AppKit's weight constant.
-        button.set_text(&text, &font(13.0, unsafe { NSFontWeightSemibold }), &tint);
-        button.set_active(true);
+        button.set_text(&text, &font(13.0, unsafe { NSFontWeightMedium }), &tint);
+        // A key cap; filled with the accent only while it is listening.
+        button.set_framed();
+        button.set_active(recording);
         self.place(&button, LEFT + 170.0, INNER - 170.0, 24.0);
         self.y += 28.0;
         if app.shortcut_taken(which) {
@@ -329,7 +331,7 @@ impl SettingsView {
         let secondary = NSColor::secondaryLabelColor();
         let orange = NSColor::systemOrangeColor();
 
-        c.heading("GENERAL");
+        c.heading("General");
         let login = system::login_state();
         c.checkbox(LOGIN, "Open at login", login != LoginState::Off);
         if login == LoginState::NeedsApproval {
@@ -339,19 +341,22 @@ impl SettingsView {
         c.checkbox(MENU_BAR, "Keep running in the menu bar", true);
         c.note("Turning this off closes this panel and stops all background activity.", &secondary);
 
-        c.heading("APPEARANCE");
-        let percent = c.slider(TRANSPARENCY, "Transparency", settings.transparency);
+        c.heading("Appearance");
+        let percent = c.slider(TRANSPARENCY, "Glass", app.transparency());
         *self.percent.borrow_mut() = Some(percent);
-        c.note("Lets what is behind the panel show through, softly blurred. 0% is solid.", &secondary);
+        c.note("Liquid Glass for the panel and the editor. 0% is solid; higher lets more show through.", &secondary);
+        if reduce_transparency() {
+            c.note("Windows stay solid while Reduce transparency is on in System Settings.", &orange);
+        }
 
-        c.heading("SHORTCUTS");
+        c.heading("Shortcuts");
         c.shortcut(app, Shortcut::Clipboard, "Clipboard history");
         c.shortcut(app, Shortcut::Notes, "Quick notes");
         if app.recording().is_some() {
             c.note("Press the new keys. Esc cancels; Delete removes the shortcut.", &secondary);
         }
 
-        c.heading("CLIPBOARD HISTORY");
+        c.heading("Clipboard history");
         c.checkbox(RECORD, "Record what I copy", settings.clipboard_enabled);
         if settings.clipboard_enabled {
             if app.clipboard_denied() {
@@ -377,7 +382,7 @@ impl SettingsView {
             c.buttons(&[(ACCESSIBILITY, "Open Accessibility Settings")]);
         }
 
-        c.heading("PRIVACY");
+        c.heading("Privacy");
         c.checkbox(SENSITIVE, "Skip things that look like passwords or keys", settings.skip_sensitive);
         c.checkbox(CLEAR_ON_QUIT, "Clear history on quit (pins stay)", settings.clear_on_quit);
         c.note("Never record copies from:", &NSColor::labelColor());
@@ -424,7 +429,7 @@ impl SettingsView {
             c.note(&format!("This pattern isn't valid and is not applied: {first}"), &NSColor::systemRedColor());
         }
 
-        c.heading("DATA");
+        c.heading("Data");
         let clear = if self.confirm.get() == CLEAR { "Click Again to Clear" } else { "Clear History" };
         let all = if self.confirm.get() == CLEAR_ALL { "Click Again to Remove All" } else { "Clear Including Pins" };
         c.buttons(&[(CLEAR, clear), (CLEAR_ALL, all)]);

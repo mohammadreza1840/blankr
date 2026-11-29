@@ -3,11 +3,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use blankr_core::theme::{CHROME, EDITOR_BG, SECONDARY_TEXT, SEPARATOR, TEXT};
+use blankr_core::theme::{EDITOR_BG, SECONDARY_TEXT, SEPARATOR, TEXT};
 use blankr_ui::win::windows::Win32::Foundation::{HWND, RECT};
 use blankr_ui::win::windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos};
-use blankr_ui::win::{Align, Debounce, Font, Surface, blend, invalidate, show, text_width, themed, tooltip};
+use blankr_ui::win::{
+    Align, Debounce, Font, Surface, blend, frame_fill, ink, invalidate, show, text_width, themed, tooltip,
+};
 
 #[derive(Default)]
 struct Status {
@@ -28,7 +30,7 @@ impl StatusBar {
         let view = Surface::new(
             parent,
             move |canvas| {
-                let chrome = themed(CHROME);
+                let chrome = frame_fill();
                 canvas.fill(canvas.bounds(), chrome);
                 canvas.fill(RECT { bottom: 1, ..canvas.bounds() }, blend(themed(SEPARATOR), chrome));
                 let scale = painted.scale.get();
@@ -37,7 +39,7 @@ impl StatusBar {
                 let area = RECT { left: padding, right: canvas.width - padding, ..canvas.bounds() };
                 let right = painted.right.borrow();
                 let taken = text_width(&right, &font) as i32 + (6.0 * scale) as i32;
-                let color = themed(SECONDARY_TEXT);
+                let color = ink(themed(SECONDARY_TEXT));
                 canvas.text(
                     &painted.left.borrow(),
                     RECT { right: area.right - taken, ..area },

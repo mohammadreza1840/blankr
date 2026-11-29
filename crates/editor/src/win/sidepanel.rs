@@ -1,18 +1,18 @@
-//! The tool strip on the right: note tools or viewer tools, with the panel shortcut,
-//! theme switch and info button pinned to the bottom.
+//! The tool strip on the right: note tools or viewer tools, with the panel shortcut and
+//! info button pinned to the bottom.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use blankr_core::DocumentKind;
-use blankr_core::theme::{ACCENT, CHROME, Rgba, SECONDARY_TEXT, SEPARATOR, TERTIARY_TEXT, TEXT, rgb};
+use blankr_core::theme::{ACCENT, Rgba, SECONDARY_TEXT, SEPARATOR, TERTIARY_TEXT, TEXT, rgb};
 use blankr_core::zoom::{READING_RANGE, Zoom};
 use blankr_ui::win::richedit::Format;
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL;
 use blankr_ui::win::{
-    Align, Button, ButtonState, Canvas, Font, Surface, blend, client_size, destroy, icon_font, invalidate, move_window,
-    redraw_all, themed, tooltip, window_rect,
+    Align, Button, ButtonState, Canvas, Font, Surface, blend, client_size, destroy, frame_fill, icon_font, ink,
+    invalidate, move_window, redraw_all, themed, tooltip, window_rect,
 };
 
 /// A command a tool button runs.
@@ -38,7 +38,6 @@ pub enum Tool {
     ResetReading,
     Wrap,
     Panel,
-    Theme,
     Info,
 }
 
@@ -76,7 +75,6 @@ pub struct Model {
     pub line_numbers: bool,
     pub copy_line_breaks: bool,
     pub reading: f64,
-    pub dark: bool,
     /// Pixels per design unit.
     pub scale: f64,
 }
@@ -136,8 +134,6 @@ fn appearance(tool: Tool, model: &Model) -> (&'static str, bool, &'static str) {
         ResetReading => ("", false, "Text size \u{2014} click for actual size (Ctrl+0)"),
         Wrap => ("\u{E751}", model.wraps, "Wrap long lines"),
         Panel => ("\u{E77F}", false, "Quick Notes & Clipboard"),
-        Theme if model.dark => ("\u{E706}", false, "Light mode"),
-        Theme => ("\u{E708}", false, "Dark mode"),
         Info => ("\u{E946}", false, "About Blankr."),
     }
 }
@@ -151,10 +147,9 @@ fn disabled(tool: Tool, model: &Model) -> bool {
 }
 
 fn paint(canvas: &Canvas, tool: Tool, model: &Model, button: ButtonState) {
-    let chrome = themed(CHROME);
     let scale = model.scale;
     let bounds = canvas.bounds();
-    canvas.fill(bounds, chrome);
+    canvas.fill(bounds, frame_fill());
     let (glyph, active, _) = appearance(tool, model);
     let accent = themed(ACCENT);
     if tool == Tool::CopyLineBreaks {
@@ -182,9 +177,9 @@ fn paint(canvas: &Canvas, tool: Tool, model: &Model, button: ButtonState) {
     if button.focused {
         canvas.outline(bounds, 5.0 * scale, accent, scale.max(1.0));
     }
-    let mut tint = if active { accent } else { themed(SECONDARY_TEXT) };
+    let mut tint = if active { accent } else { ink(themed(SECONDARY_TEXT)) };
     if tool == Tool::Info {
-        tint = themed(TERTIARY_TEXT);
+        tint = ink(themed(TERTIARY_TEXT));
     }
     if disabled(tool, model) {
         tint = Rgba { a: 0.35, ..tint };
@@ -193,7 +188,7 @@ fn paint(canvas: &Canvas, tool: Tool, model: &Model, button: ButtonState) {
         Tool::ResetReading => {
             let text = format!("{}%", Zoom::percent(model.reading));
             let color = themed(if model.reading == 1.0 { TERTIARY_TEXT } else { SECONDARY_TEXT });
-            canvas.text(&text, bounds, &Font::mono(9.5 * scale), color, Align::Center);
+            canvas.text(&text, bounds, &Font::mono(9.5 * scale), ink(color), Align::Center);
         }
         Tool::NumberedList | Tool::LineNumbers => {
             let font = if active { Font::semibold(13.0 * scale) } else { Font::ui(13.0 * scale) };
@@ -219,7 +214,7 @@ impl SidePanel {
         let view = Surface::new(
             parent,
             move |canvas| {
-                let chrome = themed(CHROME);
+                let chrome = frame_fill();
                 canvas.fill(canvas.bounds(), chrome);
                 let line = blend(themed(SEPARATOR), chrome);
                 canvas.fill(RECT { right: 1, ..canvas.bounds() }, line);
@@ -236,7 +231,8 @@ impl SidePanel {
                     let top = y - scroll;
                     let area = RECT { left: 0, top, right: width, bottom: top + (13.0 * scale).round() as i32 };
                     let text = format!("{}", model.selection.format.size as i64);
-                    canvas.text(&text, area, &Font::mono(10.0 * scale), themed(TERTIARY_TEXT), Align::Center);
+                    let color = ink(themed(TERTIARY_TEXT));
+                    canvas.text(&text, area, &Font::mono(10.0 * scale), color, Align::Center);
                 }
             },
             move |hwnd, message, wparam: WPARAM, _| {
@@ -326,7 +322,7 @@ impl SidePanel {
             });
         }
         *self.state.tools.borrow_mut() = tools;
-        let footer = [Panel, Theme, Info].into_iter().map(|t| (t, self.button(t, model))).collect();
+        let footer = [Panel, Info].into_iter().map(|t| (t, self.button(t, model))).collect();
         *self.state.footer.borrow_mut() = footer;
     }
 
@@ -403,8 +399,8 @@ fn place(state: &State, view: HWND) {
         };
         y += height + spacing;
     }
-    // Panel, 10, theme, 4 + 10, info, 12.
-    let footer_height = side * 3 + spacing * 2 + px(4.0) + px(12.0);
+    // Panel, 4 + 10, info, 12.
+    let footer_height = side * 2 + spacing + px(4.0) + px(12.0);
     let height = available.max(y + footer_height);
     state.height.set(height);
     state.scroll.set(state.scroll.get().clamp(0, height - available));
@@ -412,7 +408,7 @@ fn place(state: &State, view: HWND) {
     let mut y = height - footer_height;
     for (index, (_, button)) in footer.iter().enumerate() {
         spots.push((*button, centered(side), y, side, side));
-        y += side + spacing + if index == 1 { px(4.0) } else { 0 };
+        y += side + spacing + if index == 0 { px(4.0) } else { 0 };
     }
     *state.dividers.borrow_mut() = dividers;
     state.size_at.set(size_at);

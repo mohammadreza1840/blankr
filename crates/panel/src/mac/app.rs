@@ -6,9 +6,7 @@ use blankr_core::VERSION;
 use blankr_core::tools::{Id, Note, Tool};
 use blankr_store::privacy::{self, TextRules};
 use blankr_store::{Clipboard, Hotkey, Notes, Settings, Tab, now};
-use blankr_ui::mac::{
-    Prefs, after, data_directory, editor_id, mtm, ns, observe, post, rect, set_dark_mode, symbol, timer,
-};
+use blankr_ui::mac::{Prefs, after, data_directory, editor_id, mtm, ns, observe, post, rect, symbol, timer};
 use blankr_ui::{PANEL_SUFFIX, keys, messages};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
@@ -201,7 +199,6 @@ impl App {
 
     pub fn start(&self) {
         self.prefs.set_string(keys::PANEL_VERSION, VERSION);
-        self.reload_theme();
         self.install_status_item();
         menu_bar_edit_commands();
         self.register_hotkeys();
@@ -221,8 +218,14 @@ impl App {
                 app.quit();
             });
         });
-        observe(messages::THEME_CHANGED, |_| {
-            super::with(App::reload_theme);
+        blankr_ui::mac::on_display_options_changed(|| {
+            super::with(|app| app.refresh_glass());
+        });
+        #[cfg(feature = "test-hooks")]
+        observe("testAppearance", |value| blankr_ui::mac::force_appearance(value == "dark"));
+        #[cfg(feature = "test-hooks")]
+        observe("testGlass", |value| {
+            super::with(|app| app.choose_transparency(value.parse().unwrap_or(0)));
         });
         #[cfg(feature = "test-hooks")]
         observe("testKey", |key| {
@@ -236,10 +239,6 @@ impl App {
                 super::with(|app| app.show_named(&tab));
             });
         }
-    }
-
-    fn reload_theme(&self) {
-        set_dark_mode(self.prefs.bool(keys::DARK_MODE).unwrap_or(true));
     }
 
     fn housekeeping(&self) {
@@ -321,16 +320,33 @@ impl App {
             let _ = self.history.borrow().trim(&after_change, now());
         }
         self.update_status_icon();
-        self.apply_transparency(&after_change);
         self.refresh_history();
     }
 
-    fn apply_transparency(&self, settings: &Settings) {
+    /// How see-through both programs' windows are, from 0 (solid) to 100.
+    pub fn transparency(&self) -> u8 {
+        self.prefs.number(keys::GLASS_TRANSPARENCY).unwrap_or(0.0).clamp(0.0, 100.0) as u8
+    }
+
+    /// Saves the choice and shows it at once, here and in the editor.
+    pub fn choose_transparency(&self, percent: u8) {
+        self.prefs.set_number(keys::GLASS_TRANSPARENCY, f64::from(percent.min(100)));
+        self.apply_transparency();
+        post(messages::APPEARANCE_CHANGED, &percent.min(100).to_string());
+    }
+
+    fn apply_transparency(&self) {
         if let Some(ui) = self.ui.get() {
-            let opacity = settings.background_opacity();
-            ui.window.set_background_opacity(opacity);
-            ui.notes.set_background_opacity(opacity);
+            ui.window.set_transparency(self.transparency());
         }
+    }
+
+    pub fn refresh_glass(&self) {
+        if let Some(ui) = self.ui.get() {
+            ui.window.refresh_glass();
+        }
+        // The settings page says when macOS is keeping windows solid.
+        self.refresh_settings();
     }
 
     pub fn toggle_pause(&self) {
@@ -717,7 +733,7 @@ impl App {
             let window = PanelWindow::new(&self.delegate, pages);
             Ui { window, notes, history, other, settings }
         });
-        self.apply_transparency(&self.settings());
+        self.apply_transparency();
         ui
     }
 

@@ -28,10 +28,17 @@ The panel runs all the time, so it holds only what it needs. It uses little memo
 | Text editing | `NSTextView` | Rich Edit |
 | Markdown preview | `WKWebView`, created only while visible | WebView2, created only while visible |
 | Custom surfaces | AppKit drawing | Direct2D and DirectWrite |
+| Glass | `NSGlassEffectView`, or `NSVisualEffectView` before macOS 26 | DWM system backdrop |
 | Keep Awake | Power assertions | Power requests |
 | Cleaning Mode | Event tap | Low-level keyboard and mouse hooks |
 
 Behaviour lives in `core` and `store` where it can be tested; the platform folders translate it into native controls. The two panel folders have the same file names, so a change to one shows where the other needs it.
+
+## Appearance
+
+Both programs follow the system's light or dark setting; neither stores a theme. The one choice, glass transparency, is a shared preference that the panel writes and then announces to the editor. How dense each tint is at each setting lives in `core/src/theme.rs`.
+
+The system draws the blur itself (`ui/src/mac/glass.rs`, `ui/src/win/glass.rs`), so glass costs these programs nothing while nothing moves, and a solid window has no glass at all. On Windows it covers only the areas the programs draw themselves: ordinary Win32 text controls cannot draw over it.
 
 ## Adding a utility to the "Other" tab
 

@@ -29,7 +29,7 @@ fn launch(show: Option<&str>) {
     configuration.setActivates(false);
     configuration.setAddsToRecentItems(false);
     // A test copy running in a scratch home hands that setup to its helper.
-    let handed_on: Vec<_> = ["CFFIXED_USER_HOME", "BLANKR_TEST_PASTEBOARD"]
+    let handed_on: Vec<_> = ["CFFIXED_USER_HOME", "BLANKR_TEST_PASTEBOARD", "BLANKR_TEST_APPEARANCE"]
         .into_iter()
         .filter_map(|name| Some((ns(name), ns(&std::env::var_os(name)?.to_string_lossy()))))
         .collect();

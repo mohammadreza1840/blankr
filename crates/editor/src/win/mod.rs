@@ -77,8 +77,8 @@ pub fn run() {
     observe(QUIT, |_| {
         with(App::close);
     });
-    observe(messages::THEME_CHANGED, |_| {
-        with(App::reload_theme);
+    observe(messages::APPEARANCE_CHANGED, |_| {
+        with(App::apply_appearance);
     });
     observe(messages::BACKGROUND_CHANGED, |_| {});
 

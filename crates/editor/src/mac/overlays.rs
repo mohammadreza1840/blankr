@@ -1,11 +1,10 @@
 //! The status bar under Markdown and code, and the badge that shows a new zoom level.
 
-use blankr_ui::mac::{Backdrop, Debounce, Edge, chrome, label, mtm, ns, place_text, rect, text_width};
+use blankr_ui::mac::{Backdrop, Debounce, Edge, bubble, label, mtm, ns, place_text, rect, round_bubble, text_width};
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSColor, NSFont, NSFontDescriptorSystemDesignRounded,
-    NSFontWeightRegular, NSFontWeightSemibold, NSTextAlignment, NSTextField, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSFontWeightRegular, NSFontWeightSemibold, NSTextAlignment, NSTextField, NSView,
 };
 
 pub struct StatusBar {
@@ -17,7 +16,7 @@ pub struct StatusBar {
 
 impl StatusBar {
     pub fn new() -> StatusBar {
-        let view = Backdrop::new(Some(chrome()), &[Edge::Top]);
+        let view = Backdrop::new(None, &[Edge::Top]);
         // SAFETY: AppKit's weight constant.
         let font = NSFont::systemFontOfSize_weight(10.5, unsafe { NSFontWeightRegular });
         let color = NSColor::secondaryLabelColor();
@@ -59,24 +58,22 @@ impl StatusBar {
 }
 
 pub struct ZoomBadge {
-    pub view: Retained<NSVisualEffectView>,
+    pub view: Retained<NSView>,
     text: Retained<NSTextField>,
     hide: Debounce,
 }
 
 impl ZoomBadge {
     pub fn new() -> ZoomBadge {
-        let view = NSVisualEffectView::new(mtm());
-        view.setMaterial(NSVisualEffectMaterial::Popover);
-        view.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
-        view.setState(NSVisualEffectState::Active);
-        view.setWantsLayer(true);
-        view.setAlphaValue(0.0);
-        view.setHidden(true);
         let font = NSFont::systemFontOfSize(12.0);
         let text = label("", &font, &NSColor::labelColor());
         text.setAlignment(NSTextAlignment::Center);
-        view.addSubview(&text);
+        let holder = NSView::new(mtm());
+        holder.addSubview(&text);
+        let view = bubble(&holder);
+        view.setWantsLayer(true);
+        view.setAlphaValue(0.0);
+        view.setHidden(true);
         ZoomBadge { view, text, hide: Debounce::default() }
     }
 
@@ -96,10 +93,7 @@ impl ZoomBadge {
         let (w, h) = ((fit.width + 24.0 * scale).ceil(), (fit.height + 12.0 * scale).ceil());
         self.view.setFrame(rect(((width - w) / 2.0).round(), top, w, h));
         self.text.setFrame(rect(0.0, ((h - fit.height) / 2.0).round(), w, fit.height));
-        if let Some(layer) = self.view.layer() {
-            layer.setCornerRadius(h / 2.0);
-            layer.setMasksToBounds(true);
-        }
+        round_bubble(&self.view, h / 2.0);
         self.view.setHidden(false);
         fade(&self.view, 1.0);
         let view = self.view.clone();
@@ -107,7 +101,7 @@ impl ZoomBadge {
     }
 }
 
-fn fade(view: &NSVisualEffectView, alpha: f64) {
+fn fade(view: &NSView, alpha: f64) {
     NSAnimationContext::beginGrouping();
     NSAnimationContext::currentContext().setDuration(0.2);
     view.animator().setAlphaValue(alpha);

@@ -2,14 +2,13 @@
 //! Blankr. forward, so the app you were in stays active and can receive a paste. It stays
 //! open, above other windows and on every desktop, until it is closed.
 
-use blankr_ui::mac::{Backdrop, Edge, IconButton, Style, chrome, mtm, ns, rect};
+use blankr_ui::mac::{Backdrop, Edge, Glass, IconButton, Style, mtm, ns, rect};
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEventModifierFlags, NSFontWeightRegular,
-    NSMenu, NSMenuItem, NSPanel, NSScreen, NSSegmentSwitchTracking, NSSegmentedControl, NSView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSEventModifierFlags, NSFontWeightRegular, NSMenu,
+    NSMenuItem, NSPanel, NSScreen, NSSegmentSwitchTracking, NSSegmentedControl, NSView, NSWindow,
     NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
@@ -21,6 +20,8 @@ use super::pasteboard::quiet;
 pub const WIDTH: f64 = 380.0;
 pub const HEIGHT: f64 = 500.0;
 const HEADER: f64 = 44.0;
+/// The corner radius of the panel, for the glass to follow.
+const RADIUS: f64 = 16.0;
 /// Above ordinary windows and full-screen apps, like a menu.
 const LEVEL: isize = 25;
 
@@ -44,8 +45,7 @@ pub struct PanelWindow {
     tabs: Retained<NSSegmentedControl>,
     gear: Retained<IconButton>,
     pages: [Retained<NSView>; 4],
-    /// The window's own color, thinned to let the blurred background through.
-    tint: Retained<Backdrop>,
+    glass: Glass,
 }
 
 fn index(page: Page) -> usize {
@@ -89,29 +89,19 @@ impl PanelWindow {
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setMovable(false);
         panel.setAnimationBehavior(NSWindowAnimationBehavior::UtilityWindow);
-        panel.setOpaque(false);
-        panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setDelegate(Some(ProtocolObject::from_ref(delegate)));
 
-        // From back to front: a blur of whatever is behind the panel, the panel's color,
-        // and the controls.
-        let blur = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm()), frame);
-        blur.setMaterial(NSVisualEffectMaterial::Popover);
-        blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        // Blurred also while another app is active, which is always.
-        blur.setState(NSVisualEffectState::Active);
-        let tint = Backdrop::new(Some(chrome()), &[]);
-        tint.setFrame(frame);
-        tint.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        blur.addSubview(&tint);
+        // From back to front: the glass or solid background, a denser tint behind the
+        // pages, and the controls.
         let root = Backdrop::new(None, &[]);
         root.setFrame(frame);
-        root.setAutoresizingMask(
+        panel.setContentView(Some(&root));
+        let glass = Glass::new(&panel, &root, RADIUS);
+        let paper = glass.paper();
+        paper.setFrame(rect(0.0, HEADER, WIDTH, HEIGHT - HEADER));
+        paper.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
-        blur.addSubview(&root);
         let header = Backdrop::new(None, &[Edge::Bottom]);
         let labels = NSArray::from_retained_slice(&[ns("Quick Notes"), ns("Clipboard"), ns("Other")]);
         // SAFETY: the delegate implements the action and outlives the control.
@@ -148,12 +138,16 @@ impl PanelWindow {
             root.addSubview(page);
             objc2::Message::retain(page)
         });
-        panel.setContentView(Some(&blur));
-        PanelWindow { panel, tabs, gear, pages, tint }
+        PanelWindow { panel, tabs, gear, pages, glass }
     }
 
-    pub fn set_background_opacity(&self, opacity: f64) {
-        self.tint.setAlphaValue(opacity);
+    /// How see-through the panel is, from 0 (solid) to 100.
+    pub fn set_transparency(&self, transparency: u8) {
+        self.glass.set(transparency);
+    }
+
+    pub fn refresh_glass(&self) {
+        self.glass.refresh();
     }
 
     pub fn show_page(&self, page: Page) {

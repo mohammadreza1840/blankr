@@ -10,7 +10,7 @@ use block2::DynBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSColor, NSView, NSWorkspace};
+use objc2_app_kit::{NSView, NSWorkspace};
 use objc2_foundation::{NSBundle, NSNumber, NSObject, NSObjectNSKeyValueCoding, NSObjectProtocol, NSRect, NSURL};
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKWebView,
@@ -90,14 +90,14 @@ struct Shown {
 }
 
 pub struct Preview {
-    /// Covers the editor with its background color while a preview shows.
+    /// Stands where the editor's text is while a preview shows.
     pub view: Retained<Backdrop>,
     shown: RefCell<Option<Shown>>,
 }
 
 impl Preview {
     pub fn new() -> Preview {
-        let view = Backdrop::new(Some(NSColor::textBackgroundColor()), &[]);
+        let view = Backdrop::new(None, &[]);
         view.on_layout(|view| {
             let bounds = view.bounds();
             for child in view.subviews() {

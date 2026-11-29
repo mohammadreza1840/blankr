@@ -37,7 +37,7 @@ fi
 FEATURES=()
 if [[ ${BLANKR_TEST_HOOKS:-0} == 1 ]]; then
   [[ $BUNDLE_ID == com.blankr.app ]] && { echo "test hooks need a separate BLANKR_BUNDLE_ID" >&2; exit 2; }
-  FEATURES=(--features blankr-panel/test-hooks)
+  FEATURES=(--features blankr-editor/test-hooks,blankr-panel/test-hooks)
 fi
 for target in "${TARGETS[@]}"; do
   cargo build --release --locked --target "$target" --bins ${FEATURES[@]+"${FEATURES[@]}"}

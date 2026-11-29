@@ -1,7 +1,7 @@
 //! The "Other" tab: one card per utility, built from its description in `blankr-core`.
 
 use blankr_core::tools::{Control, Fix, Id};
-use blankr_ui::mac::{Backdrop, font, idle_tab, label, mtm, ns, rect};
+use blankr_ui::mac::{Backdrop, font, label, mtm, ns, rect};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
@@ -125,12 +125,8 @@ impl OtherView {
 
     fn card(&self, app: &App, position: isize, id: Id) -> Retained<Backdrop> {
         let info = id.info();
-        let card = Backdrop::new(Some(idle_tab()), &[]);
-        card.setWantsLayer(true);
-        if let Some(layer) = card.layer() {
-            layer.setCornerRadius(8.0);
-            layer.setMasksToBounds(true);
-        }
+        let card = Backdrop::new(None, &[]);
+        card.outline(10.0);
         // SAFETY: AppKit's weight constants.
         let (regular, semibold) = unsafe { (NSFontWeightRegular, NSFontWeightSemibold) };
 

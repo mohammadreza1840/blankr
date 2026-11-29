@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 
 use blankr_core::{DocumentKind, zoom::READING_RANGE, zoom::Zoom};
 use blankr_ui::mac::{
-    Backdrop, Edge, IconButton, Style, chrome, font, label, mtm, ns, place_text, rect, separator, text_width,
+    Backdrop, Edge, IconButton, Style, font, label, mtm, ns, place_text, rect, separator, text_width,
 };
 use objc2::rc::Retained;
 use objc2::sel;
@@ -40,7 +40,6 @@ pub enum Tool {
     ResetReading,
     Wrap,
     Panel,
-    Theme,
 }
 
 /// Everything the strip's appearance depends on.
@@ -53,7 +52,6 @@ pub struct Model {
     pub line_numbers: bool,
     pub copy_line_breaks: bool,
     pub reading: f64,
-    pub dark: bool,
     pub scale: f64,
 }
 
@@ -87,7 +85,7 @@ fn button(tool: Tool, scale: f64) -> Retained<IconButton> {
 
 impl SidePanel {
     pub fn new() -> SidePanel {
-        let view = Backdrop::new(Some(chrome()), &[Edge::Left]);
+        let view = Backdrop::new(None, &[Edge::Left]);
         let content = Backdrop::new(None, &[]);
         let scroll = NSScrollView::new(mtm());
         scroll.setDrawsBackground(false);
@@ -192,8 +190,7 @@ impl SidePanel {
         }
         *self.tools.borrow_mut() = tools;
 
-        let footer: Vec<(Tool, Retained<IconButton>)> =
-            [Panel, Theme].into_iter().map(|t| (t, button(t, scale))).collect();
+        let footer: Vec<(Tool, Retained<IconButton>)> = [Panel].into_iter().map(|t| (t, button(t, scale))).collect();
         for (_, b) in &footer {
             self.content.addSubview(b);
         }
@@ -244,8 +241,6 @@ impl SidePanel {
                 ZoomOut => ("minus.magnifyingglass", false, "Zoom out (\u{2318}-)"),
                 Wrap => ("arrow.turn.down.left", model.wraps, "Wrap long lines"),
                 Panel => ("list.clipboard", false, "Quick Notes & Clipboard"),
-                Theme if model.dark => ("sun.max.fill", false, "Light mode"),
-                Theme => ("moon.fill", false, "Dark mode"),
                 ResetReading => ("", false, ""),
             }
         };

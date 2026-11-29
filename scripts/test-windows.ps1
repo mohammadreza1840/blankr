@@ -1,6 +1,7 @@
 # Drives a test build of the Windows app from outside and checks what it did. It uses a
 # folder of its own (BLANKR_TEST_DIR) and never installs a keyboard hook, but it does
-# use the real clipboard, so run it on a build machine or a spare PC.
+# use the real clipboard and switch Windows between light and dark (putting your choice
+# back at the end), so run it on a build machine or a spare PC.
 #
 #   cargo build --features blankr-editor/test-hooks,blankr-panel/test-hooks
 #   pwsh scripts/test-windows.ps1 -Binaries target\debug -Output test-results
@@ -36,6 +37,16 @@ public static class Native {
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr extra);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, string text,
+        uint flags, uint timeout, out IntPtr result);
+
+    // What Windows tells every window when light or dark is chosen.
+    public static void AnnounceColors() {
+        IntPtr result;
+        SendMessageTimeout((IntPtr)0xFFFF, 0x001A, IntPtr.Zero, "ImmersiveColorSet", 2, 2000, out result);
+    }
 
     // A message to the program whose hidden window has this title.
     public static bool Send(string title, string text) {
@@ -124,6 +135,37 @@ function Window-Shot([IntPtr] $window, [string] $name) {
     $graphics.Dispose(); $picture.Dispose()
 }
 
+# The color of one point of a window, as "R,G,B".
+function Pixel([IntPtr] $window, [int] $x, [int] $y) {
+    $rect = [Native+Rect]::new()
+    [Native]::GetWindowRect($window, [ref] $rect) | Out-Null
+    $width = $rect.Right - $rect.Left; $height = $rect.Bottom - $rect.Top
+    if ($x -lt 0) { $x += $width }
+    if ($y -lt 0) { $y += $height }
+    $picture = [System.Drawing.Bitmap]::new($width, $height)
+    $graphics = [System.Drawing.Graphics]::FromImage($picture)
+    $dc = $graphics.GetHdc()
+    [Native]::PrintWindow($window, $dc, 2) | Out-Null
+    $graphics.ReleaseHdc($dc)
+    $color = $picture.GetPixel($x, $y)
+    $graphics.Dispose(); $picture.Dispose()
+    "$($color.R),$($color.G),$($color.B)"
+}
+
+$personalize = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+function Personal([string] $name) {
+    (Get-ItemProperty $personalize -Name $name -ErrorAction SilentlyContinue).$name
+}
+function Set-Personal([string] $name, $value) {
+    if ($null -eq $value) {
+        Remove-ItemProperty $personalize -Name $name -ErrorAction SilentlyContinue
+    } else {
+        New-ItemProperty $personalize -Name $name -Value $value -PropertyType DWord -Force | Out-Null
+    }
+    [Native]::AnnounceColors()
+    Start-Sleep -Milliseconds 900
+}
+
 function Query([string] $database, [string] $sql) {
     $script = "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); " +
         "print('\n'.join('|'.join(str(v) for v in row) for row in c.execute(sys.argv[2])))"
@@ -152,8 +194,14 @@ function Memory($process) {
 
 $measurements = [System.Collections.Generic.List[string]]::new()
 $panel = $null; $editor = $null
+New-Item $personalize -ErrorAction SilentlyContinue | Out-Null
+$themeBefore = Personal "AppsUseLightTheme"
+$effectsBefore = Personal "EnableTransparency"
+function Settings { Get-Content (Join-Path $data "settings.json") -Raw | ConvertFrom-Json }
 try {
-    '{ "isDarkMode": true, "runInBackground": true }' | Set-Content (Join-Path $data "settings.json")
+    Set-Personal "AppsUseLightTheme" 0
+    Set-Personal "EnableTransparency" 1
+    '{ "runInBackground": true, "glassTransparency": 0 }' | Set-Content (Join-Path $data "settings.json")
 
     Write-Host "Tray helper"
     $panel = Start-Program "BlankrPanel.exe" @("--show", "notes") "panel"
@@ -209,6 +257,9 @@ try {
     Start-Sleep -Seconds 1
     Window-Shot $window "panel-clipboard"
 
+    # Reopened, so the newest entry is the one selected.
+    Panel-Send "testKey" "27,0"
+    Panel-Send "showPanel" "clipboard"
     Panel-Send "testKey" "40,0"   # Down: from the newest to the one before it, the image.
     Panel-Send "testKey" "13,0"   # Return
     Check ([System.Windows.Forms.Clipboard]::ContainsImage()) "choosing an entry puts it back on the clipboard"
@@ -231,16 +282,23 @@ try {
 
     Write-Host "Settings and appearance"
     Panel-Send "showPanel" "settings"
+    Check ((Pixel $window 12 12) -eq "0,0,0") "dark and solid is pure black"
     Window-Shot $window "panel-settings-dark"
-    $prefs = Get-Content (Join-Path $data "settings.json") -Raw | ConvertFrom-Json
-    $prefs.isDarkMode = $false
-    $prefs | ConvertTo-Json | Set-Content (Join-Path $data "settings.json")
-    Panel-Send "themeChanged"
+    Panel-Send "testGlass" "60"
+    Check ((Settings).glassTransparency -eq 60) "the glass setting is saved"
+    Screenshot "panel-dark-glass"
+    Set-Personal "AppsUseLightTheme" 1
+    Screenshot "panel-light-glass"
+    Panel-Send "testGlass" "0"
+    Check ((Pixel $window 12 12) -eq "255,255,255") "switching Windows to light turns the open panel pure white"
     Window-Shot $window "panel-settings-light"
     foreach ($tab in "notes", "clipboard", "other") {
         Panel-Send "showPanel" $tab
         Window-Shot $window "panel-$tab-light"
     }
+    Set-Personal "AppsUseLightTheme" 0
+    Check ((Pixel $window 12 12) -eq "0,0,0") "and back to pure black"
+    Panel-Send "testGlass" "60"
     Panel-Send "testKey" "27,0"   # Escape closes the panel.
     Check (-not [Native]::IsWindowVisible($window)) "Escape closes the panel"
     Start-Sleep -Seconds 5
@@ -269,8 +327,25 @@ try {
     $second = Start-Program "Blankr.exe" @("`"$plain`"") "editor-second"
     Check ($second.WaitForExit(10000)) "a second copy hands its file over and leaves"
     Start-Sleep -Seconds 2
-    Screenshot "editor-note"
+    Screenshot "editor-note-dark-glass"
     $measurements.Add("Editor with three tabs: $(Memory $editor)")
+    $editor.Refresh()
+    $main = $editor.MainWindowHandle
+    Set-Personal "AppsUseLightTheme" 1
+    Screenshot "editor-note-light-glass"
+    # The panel has quit, so the test writes the setting the slider would.
+    $settings = Settings
+    $settings.glassTransparency = 0
+    $settings | ConvertTo-Json | Set-Content (Join-Path $data "settings.json")
+    [Native]::Send("com.blankr.app.test.editor", "appearanceChanged`00") | Out-Null
+    Start-Sleep -Seconds 1
+    Screenshot "editor-note-light"
+    Check ((Pixel $main -12 200) -eq "255,255,255") "the light toolbar is pure white when solid"
+    Check ((Pixel $main 30 -60) -eq "255,255,255") "the light writing area is pure white"
+    Set-Personal "AppsUseLightTheme" 0
+    Screenshot "editor-note-dark"
+    Check ((Pixel $main -12 200) -eq "0,0,0") "the open editor follows Windows back to pure black"
+    Check ((Pixel $main 30 -60) -eq "0,0,0") "the dark writing area is pure black"
     $quit = Start-Program "Blankr.exe" @("--quit") "editor-quit"
     Check ($quit.WaitForExit(15000)) "--quit returns"
     Check ($editor.WaitForExit(10000)) "the editor closes when asked"
@@ -278,6 +353,8 @@ try {
     Check (Test-Path (Join-Path $data "session.json")) "the session is saved"
 }
 finally {
+    Set-Personal "AppsUseLightTheme" $themeBefore
+    Set-Personal "EnableTransparency" $effectsBefore
     foreach ($process in $panel, $editor) {
         if ($process -and -not $process.HasExited) { $process.Kill() }
     }

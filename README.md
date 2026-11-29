@@ -27,7 +27,7 @@ One download holds everything: the editor and the menu bar / system tray panel.
 - **Auto-save.** Closing a tab or quitting saves it: back to the file it came from, or to your Desktop as `<title>.txt` (`.rtf` if it has formatting). Existing files are never overwritten.
 - **Markdown** files open rendered; flip to the source with the pencil.
 - **Code** in 80+ languages is highlighted, with line numbers. Read-only until you unlock it.
-- **Find and replace**, zoom (including a separate reading zoom for Markdown and code), light and dark.
+- **Find and replace**, and zoom (including a separate reading zoom for Markdown and code).
 - **Quiet formatting:** bold, italic, underline, size, alignment, checklists and numbered lists.
 - Optional line numbers, and an option to copy with or without line breaks.
 
@@ -35,7 +35,7 @@ Shortcuts use ⌘ on macOS and Ctrl on Windows.
 
 ## The panel
 
-An icon in the macOS menu bar or the Windows system tray opens a small panel. It stays open while you work in other windows, until you click the icon again (or press Esc). Switch it on from the editor's side panel; it can start when you sign in. Its transparency is adjustable.
+An icon in the macOS menu bar or the Windows system tray opens a small panel. It stays open while you work in other windows, until you click the icon again (or press Esc). Switch it on from the editor's side panel; it can start when you sign in.
 
 | Tab | What it does |
 |---|---|
@@ -51,6 +51,21 @@ An icon in the macOS menu bar or the Windows system tray opens a small panel. It
 In clipboard history: arrows to move, Return to copy, ⌥Return / Alt+Enter to paste, ⌘1–9 / Ctrl+1–9 to pick, ⌥P / Alt+P to pin.
 
 **Cleaning Mode ends** when you hold both ⌘ keys (macOS) or both Shift keys (Windows) for three seconds, when its time runs out, or when the screen locks or sleeps.
+
+## Appearance
+
+The editor and the panel follow your system's light or dark setting, and change with it straight away. Solid, they are pure white or pure black.
+
+The **Glass** slider in the panel's settings makes both see-through, tinted white in light and black in dark. 0% is solid. The tint never goes away completely, and stays denser behind text, so it remains readable.
+
+| System | What you see |
+|---|---|
+| macOS 26 and later | Apple's Liquid Glass behind the whole window |
+| macOS 13 to 15 | A frosted blur behind the whole window |
+| Windows 11, 22H2 and later | Windows' frosted material behind the title bar, tabs and toolbars; text areas stay solid |
+| Windows 10 and earlier Windows 11 | Solid |
+
+Windows stay solid while **Reduce transparency** (macOS) is on, or while **Transparency effects** are off or high contrast is on (Windows).
 
 ## Privacy
 

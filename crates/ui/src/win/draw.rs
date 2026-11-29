@@ -4,7 +4,9 @@ use std::cell::RefCell;
 
 use blankr_core::theme::Rgba;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
@@ -19,7 +21,8 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, HDC, SRCCOPY, SelectObject,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, HDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatBmp, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
@@ -53,7 +56,9 @@ impl Factories {
             let properties = D2D1_RENDER_TARGET_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                    // Transparency is kept, for the parts of a window that sit on glass.
+                    // Elsewhere Windows ignores it, and everything is painted opaque.
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                 },
                 // One unit is one pixel; callers scale for the display themselves.
                 dpiX: 96.0,
@@ -297,7 +302,24 @@ impl Canvas {
         // SAFETY: GDI objects are created, used and released within this call.
         unsafe {
             let memory = CreateCompatibleDC(Some(dc));
-            let bitmap = CreateCompatibleBitmap(dc, width, height);
+            // 32 bits with a transparency channel, top row first, starting out clear.
+            let format = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut pixels = std::ptr::null_mut();
+            let Ok(bitmap) = CreateDIBSection(Some(dc), &format, DIB_RGB_COLORS, &mut pixels, None, 0) else {
+                let _ = DeleteDC(memory);
+                return;
+            };
             let previous = SelectObject(memory, bitmap.into());
             let local = RECT { left: 0, top: 0, right: width, bottom: height };
             if target.BindDC(memory, &local).is_ok() {

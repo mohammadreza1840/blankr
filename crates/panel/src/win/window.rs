@@ -1,5 +1,5 @@
 //! The floating panel beside the tray icon. It stays open, above other windows, until it
-//! is closed. Transparency fades the whole panel.
+//! is closed. With glass on, its header shows Windows' frosted material.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -15,9 +15,9 @@ use blankr_ui::win::windows::Win32::Graphics::Gdi::{
 use blankr_ui::win::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::{
-    Align, Button, Font, Surface, WindowSpec, after, blend, client_size, colorref, create_window, cursor_position,
-    dpi_scale, icon_font, invalidate, move_window, redraw_all, surface_message, test_directory, text_width, themed,
-    tooltip,
+    Align, Button, Font, Frame, Surface, WindowSpec, after, apply_glass, blend, client_size, colorref, create_window,
+    cursor_position, dpi_scale, frame_fill, icon_font, ink, invalidate, move_window, redraw_all, surface_message,
+    test_directory, text_width, themed, tooltip,
 };
 
 use super::app::Page;
@@ -27,8 +27,6 @@ pub const HEIGHT: f64 = 500.0;
 pub const HEADER: f64 = 44.0;
 /// The gap between the panel and the edge of the screen.
 const MARGIN: f64 = 8.0;
-/// How opaque the panel is at the most transparent setting; fainter would be unreadable.
-const FAINTEST: f64 = 0.55;
 
 const TABS: [(&str, Page); 3] = [("Quick Notes", Page::Notes), ("Clipboard", Page::Clipboard), ("Other", Page::Other)];
 
@@ -54,7 +52,7 @@ impl PanelWindow {
                 class: "Blankr.Panel",
                 title: "Blankr. Panel",
                 style: WS_POPUP | WS_CLIPCHILDREN,
-                ex_style: topmost | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+                ex_style: topmost | WS_EX_TOOLWINDOW,
                 frame: RECT { left: 0, top: 0, right: 380, bottom: 500 },
                 parent: None,
             },
@@ -66,6 +64,10 @@ impl PanelWindow {
                     });
                     None
                 }
+                // Always drawn as the active window, so the glass doesn't turn flat
+                // while the panel stays open beside other programs.
+                // SAFETY: the usual handling of this message for this window.
+                WM_NCACTIVATE => Some(unsafe { DefWindowProcW(hwnd, message, WPARAM(1), lparam) }),
                 WM_CLOSE => {
                     super::with(|app| app.hide());
                     Some(LRESULT(0))
@@ -84,7 +86,6 @@ impl PanelWindow {
         );
         // SAFETY: appearance of this program's window.
         unsafe {
-            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
             let corners = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -98,7 +99,7 @@ impl PanelWindow {
         let header = Surface::new(
             hwnd,
             move |canvas| {
-                let chrome = themed(CHROME);
+                let chrome = frame_fill();
                 canvas.fill(canvas.bounds(), chrome);
                 let mut line = canvas.bounds();
                 line.top = line.bottom - 1;
@@ -113,7 +114,7 @@ impl PanelWindow {
                     right: left + width + (2.0 * scale) as i32,
                     bottom: top + (28.0 * scale) as i32,
                 };
-                canvas.round(trough, 7.0 * scale, blend(themed(IDLE_TAB), chrome));
+                canvas.round(trough, 7.0 * scale, themed(IDLE_TAB));
             },
             |_, _, _, _| None,
         );
@@ -121,13 +122,12 @@ impl PanelWindow {
             let look = look.clone();
             Button::new(header.hwnd, title, move |canvas, state| {
                 let scale = look.scale.get();
-                let chrome = themed(CHROME);
-                let trough = blend(themed(IDLE_TAB), chrome);
+                let trough = blend(themed(IDLE_TAB), frame_fill());
                 canvas.fill(canvas.bounds(), trough);
                 let selected = look.page.get() == page;
                 if selected {
-                    canvas.round(canvas.bounds(), 5.0 * scale, blend(themed(SELECTED_TAB), chrome));
-                    canvas.outline(canvas.bounds(), 5.0 * scale, blend(themed(SEPARATOR), chrome), 1.0);
+                    canvas.round(canvas.bounds(), 5.0 * scale, themed(SELECTED_TAB));
+                    canvas.outline(canvas.bounds(), 5.0 * scale, themed(SEPARATOR), 1.0);
                 } else if state.hover {
                     canvas.round(canvas.bounds(), 5.0 * scale, Rgba { a: 0.06, ..themed(TEXT) });
                 }
@@ -136,7 +136,7 @@ impl PanelWindow {
                 }
                 let font = if selected { Font::semibold(12.0 * scale) } else { Font::ui(12.0 * scale) };
                 let color = themed(if selected { TEXT } else { SECONDARY_TEXT });
-                canvas.text(title, canvas.bounds(), &font, color, Align::Center);
+                canvas.text(title, canvas.bounds(), &font, ink(color), Align::Center);
             })
             .on_click(move || {
                 super::with(|app| app.show(page));
@@ -145,8 +145,7 @@ impl PanelWindow {
         let painted = look.clone();
         let gear = Button::new(header.hwnd, "Settings", move |canvas, state| {
             let scale = painted.scale.get();
-            let chrome = themed(CHROME);
-            canvas.fill(canvas.bounds(), chrome);
+            canvas.fill(canvas.bounds(), frame_fill());
             let active = painted.page.get() == Page::Settings;
             let accent = themed(ACCENT);
             if active {
@@ -158,7 +157,7 @@ impl PanelWindow {
             if state.focused {
                 canvas.outline(canvas.bounds(), 5.0 * scale, accent, scale.max(1.0));
             }
-            let tint = if active { accent } else { themed(SECONDARY_TEXT) };
+            let tint = if active { accent } else { ink(themed(SECONDARY_TEXT)) };
             canvas.text("\u{E713}", canvas.bounds(), &icon_font(14.0 * scale), tint, Align::Center);
         })
         .on_click(|| {
@@ -193,7 +192,7 @@ impl PanelWindow {
             x += tab;
         }
         self.gear.place(width - px(36.0), px(9.0), px(26.0), px(26.0));
-        redraw_all(self.hwnd);
+        self.apply_glass();
     }
 
     pub fn show_page(&self, page: Page) {
@@ -202,12 +201,11 @@ impl PanelWindow {
         invalidate(self.gear.hwnd);
     }
 
-    pub fn set_background_opacity(&self, opacity: f64) {
-        let alpha = ((FAINTEST + (1.0 - FAINTEST) * opacity.clamp(0.0, 1.0)) * 255.0).round() as u8;
-        // SAFETY: this program's layered window.
-        unsafe {
-            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA);
-        }
+    /// Puts the glass, or the solid color, behind the header.
+    pub fn apply_glass(&self) {
+        let top = (HEADER * dpi_scale(self.hwnd)).round() as i32;
+        apply_glass(self.hwnd, Frame { top, ..Default::default() });
+        redraw_all(self.hwnd);
     }
 
     pub fn theme_changed(&self) {
@@ -221,7 +219,7 @@ impl PanelWindow {
                 size_of::<COLORREF>() as u32,
             );
         }
-        redraw_all(self.hwnd);
+        self.apply_glass();
     }
 
     pub fn visible(&self) -> bool {

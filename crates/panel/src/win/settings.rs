@@ -8,7 +8,8 @@ use blankr_ui::win::windows::Win32::Foundation::HWND;
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::windows::core::w;
 use blankr_ui::win::{
-    Button, Font, after, choose_files, create_control, set_colors, style_scrollbars, themed, tooltip, window_text,
+    Button, Font, GlassSupport, after, choose_files, create_control, glass_support, set_colors, style_scrollbars,
+    themed, tooltip, window_text,
 };
 
 use super::app::{App, Shortcut};
@@ -193,7 +194,7 @@ impl SettingsView {
         let width = c.width() - 2.0 * LEFT;
         let secondary = themed(SECONDARY_TEXT);
 
-        heading(c, "GENERAL");
+        heading(c, "General");
         let login = system::login_state();
         checkbox(c, "Open at login", login != LoginState::Off, Command::Login);
         if login == LoginState::NeedsApproval {
@@ -203,31 +204,45 @@ impl SettingsView {
         checkbox(c, "Keep running in the system tray", true, Command::Tray);
         note(c, "Turning this off closes this panel and stops all background activity.", secondary);
 
-        heading(c, "APPEARANCE");
-        row_title(c, "Transparency");
-        let shown = format!("{}%", settings.transparency);
+        heading(c, "Appearance");
+        row_title(c, "Glass");
+        let shown = format!("{}%", app.transparency());
         let style = Style::new(12.0, secondary, chrome());
         let (percent, _) = c.text_at(&shown, c.width() - LEFT - 38.0, c.y + 4.0, 38.0, style);
         self.percent.set(percent.0 as isize);
-        c.slider("Transparency", settings.transparency, LEFT + 152.0, width - 192.0, |value| {
+        c.slider("Glass", app.transparency(), LEFT + 152.0, width - 192.0, |value| {
             // Shown while the slider is dragged, so the page is not rebuilt under it.
             super::with(|app| {
                 let percent = value.clamp(0, 100) as u8;
-                app.change_settings(|s| s.transparency = percent);
+                app.choose_transparency(percent);
                 app.with_settings_view(|view| view.show_transparency(percent));
             });
         });
         c.y += 32.0;
-        note(c, "Fades the panel so what is behind it shows through. 0% is solid.", secondary);
+        match glass_support() {
+            GlassSupport::Yes => note(
+                c,
+                "Frosted glass behind the title bar, tabs and toolbars. 0% is solid; higher lets more show through.",
+                secondary,
+            ),
+            GlassSupport::TurnedOff => note(
+                c,
+                "Windows stay solid while transparency effects are off in Windows Settings, or high contrast is on.",
+                ORANGE,
+            ),
+            GlassSupport::No => {
+                note(c, "Glass needs Windows 11, version 22H2 or later, so windows stay solid here.", secondary);
+            }
+        }
 
-        heading(c, "SHORTCUTS");
+        heading(c, "Shortcuts");
         shortcut(c, app, Shortcut::Clipboard, "Clipboard history");
         shortcut(c, app, Shortcut::Notes, "Quick notes");
         if app.recording().is_some() {
             note(c, "Press the new keys. Esc cancels; Delete removes the shortcut.", secondary);
         }
 
-        heading(c, "CLIPBOARD HISTORY");
+        heading(c, "Clipboard history");
         checkbox(c, "Record what I copy", settings.clipboard_enabled, Command::Record);
         if settings.clipboard_enabled {
             checkbox(c, "Pause recording", settings.paused, Command::Pause);
@@ -242,7 +257,7 @@ impl SettingsView {
             note(c, "Windows doesn't allow pasting into apps run as administrator; those get a copy.", secondary);
         }
 
-        heading(c, "PRIVACY");
+        heading(c, "Privacy");
         checkbox(c, "Skip things that look like passwords or keys", settings.skip_sensitive, Command::Sensitive);
         checkbox(c, "Clear history on quit (pins stay)", settings.clear_on_quit, Command::ClearOnQuit);
         note(c, "Never record copies from:", themed(TEXT));
@@ -282,7 +297,7 @@ impl SettingsView {
             note(c, &format!("This pattern isn't valid and is not applied: {first}"), themed(DANGER));
         }
 
-        heading(c, "DATA");
+        heading(c, "Data");
         let confirm = self.confirm.borrow().clone();
         let clear = if confirm == Some(Command::Clear) { "Click Again to Clear" } else { "Clear History" };
         let all = if confirm == Some(Command::ClearAll) { "Click Again to Remove All" } else { "Clear Including Pins" };

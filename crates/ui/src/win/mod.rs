@@ -4,6 +4,7 @@
 //! borrowed long enough to read or change it, never across a call that might re-enter.
 
 mod draw;
+mod glass;
 mod ipc;
 mod prefs;
 pub mod richedit;
@@ -13,7 +14,12 @@ mod window;
 
 use std::path::PathBuf;
 
+pub use blankr_core::theme::blend;
 pub use draw::{Align, Canvas, Encoding, Font, Image, convert_image, icon_font, text_height, text_width};
+pub use glass::{
+    Frame, GlassSupport, apply_glass, frame_fill, glass_support, ink, is_appearance_change, set_glass_transparency,
+    system_dark,
+};
 pub use ipc::{listen, observe, post, running};
 pub use prefs::Prefs;
 pub use timer::{Debounce, after, every, stop_timer};

@@ -3,8 +3,8 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
 use blankr_ui::mac::{
-    Backdrop, Debounce, Edge, IconButton, Style, chrome, font, idle_tab, label, mtm, ns, place_text, rect,
-    selected_tab, separator, text_width,
+    Backdrop, Debounce, Edge, IconButton, Style, font, idle_tab, label, mtm, ns, place_text, rect, selected_tab,
+    separator, text_width,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
@@ -209,7 +209,7 @@ pub struct TabBar {
 impl TabBar {
     pub fn new() -> TabBar {
         let mtm = mtm();
-        let view = Backdrop::new(Some(chrome()), &[Edge::Bottom]);
+        let view = Backdrop::new(None, &[Edge::Bottom]);
         let strip = Backdrop::new(None, &[]);
         let scroll = NSScrollView::new(mtm);
         scroll.setDrawsBackground(false);

@@ -10,10 +10,8 @@ use std::path::PathBuf;
 use blankr_core::workspace::{Platform, Workspace};
 use blankr_core::zoom::Zoom;
 use blankr_core::{DocumentKind, editing, highlight, text::line_count};
-use blankr_ui::mac::{
-    Backdrop, Debounce, Prefs, after, apply_edit, chrome, data_directory, mtm, ns, rect, set_dark_mode,
-};
-use blankr_ui::{keys, messages};
+use blankr_ui::keys;
+use blankr_ui::mac::{Backdrop, Debounce, Glass, Prefs, after, apply_edit, data_directory, mtm, ns, rect};
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -50,6 +48,9 @@ pub struct App {
     prefs: Prefs,
     pub window: Retained<NSWindow>,
     root: Retained<Backdrop>,
+    glass: Glass,
+    /// Behind the text, keeping it legible over glass.
+    paper: Retained<Backdrop>,
     tabbar: TabBar,
     side: SidePanel,
     status: StatusBar,
@@ -62,7 +63,6 @@ pub struct App {
     zoom: Cell<Zoom>,
     line_numbers: Cell<bool>,
     copy_line_breaks: Cell<bool>,
-    dark: Cell<bool>,
     format: Cell<formatting::State>,
     /// The tab whose content the text view is showing; its text is only trusted for that tab.
     displayed: RefCell<String>,
@@ -118,8 +118,8 @@ fn editor_views(delegate: &Delegate) -> (Retained<NSScrollView>, Retained<TextVi
     // No empty scroller tracks beside short files when "show scroll bars" is set to always.
     scroll.setAutohidesScrollers(true);
     scroll.setScrollerStyle(NSScrollerStyle::Overlay);
-    scroll.setDrawsBackground(true);
-    scroll.setBackgroundColor(&NSColor::textBackgroundColor());
+    // The window's own background shows through, solid or glass.
+    scroll.setDrawsBackground(false);
     // Zoom is driven by the app (pinch included), never by the scroll view itself. The
     // limits must cover app zoom × reading zoom.
     scroll.setAllowsMagnification(false);
@@ -128,9 +128,14 @@ fn editor_views(delegate: &Delegate) -> (Retained<NSScrollView>, Retained<TextVi
     (scroll, text)
 }
 
+/// The corner radius of an ordinary window, for the glass to follow.
+const WINDOW_RADIUS: f64 = 16.0;
+
 fn editor_window(delegate: &Delegate) -> Retained<NSWindow> {
     let mtm = mtm();
-    let style = NSWindowStyleMask::Titled
+    // The content runs under the title bar, so one background covers the whole window.
+    let style = NSWindowStyleMask::FullSizeContentView
+        | NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
         | NSWindowStyleMask::Resizable;
@@ -147,11 +152,11 @@ fn editor_window(delegate: &Delegate) -> Retained<NSWindow> {
         window
     };
     window.setTitle(&ns("Blankr."));
-    // The title bar shares the chrome's color, so it and the tab bar read as one surface.
+    // The title bar and the tab bar read as one surface.
     window.setTitlebarAppearsTransparent(true);
-    window.setBackgroundColor(Some(&chrome()));
     window.setRestorable(false);
-    window.setMinSize(window.frameRectForContentRect(rect(0.0, 0.0, 600.0, 400.0)).size);
+    // 400 below the title bar.
+    window.setMinSize(NSSize::new(600.0, 432.0));
     window.setDelegate(Some(ProtocolObject::<dyn NSWindowDelegate>::from_ref(delegate)));
     window.center();
     let autosave = ns("main");
@@ -163,8 +168,6 @@ fn editor_window(delegate: &Delegate) -> Retained<NSWindow> {
 impl App {
     pub fn new(delegate: &Delegate) -> App {
         let prefs = Prefs::shared();
-        let dark = prefs.bool(keys::DARK_MODE).unwrap_or(true);
-        set_dark_mode(dark);
         let zoom = Zoom::new(prefs.number(UI_SCALE).unwrap_or(1.0), prefs.number(READING_ZOOM).unwrap_or(1.0));
         let workspace = Workspace::open(MacPlatform, data_directory());
 
@@ -172,6 +175,9 @@ impl App {
         let display = Display::new(&window, &prefs);
         let (scroll, text) = editor_views(delegate);
         let root = Backdrop::new(None, &[]);
+        window.setContentView(Some(&root));
+        let glass = Glass::new(&window, &root, WINDOW_RADIUS);
+        let paper = glass.paper();
         let (tabbar, side, status, badge, preview) =
             (TabBar::new(), SidePanel::new(), StatusBar::new(), ZoomBadge::new(), Preview::new());
         root.addSubview(&scroll);
@@ -180,7 +186,6 @@ impl App {
         root.addSubview(&side.view);
         root.addSubview(&tabbar.view);
         root.addSubview_positioned_relativeTo(&badge.view, NSWindowOrderingMode::Above, None);
-        window.setContentView(Some(&root));
         root.on_layout(|_| {
             super::with(App::layout);
         });
@@ -188,10 +193,11 @@ impl App {
         App {
             line_numbers: Cell::new(prefs.bool(LINE_NUMBERS).unwrap_or(false)),
             copy_line_breaks: Cell::new(prefs.bool(COPY_LINE_BREAKS).unwrap_or(true)),
-            dark: Cell::new(dark),
             prefs,
             window,
             root,
+            glass,
+            paper,
             tabbar,
             side,
             status,
@@ -213,6 +219,7 @@ impl App {
 
     /// Fills the window. Called once, after the app is reachable from callbacks.
     pub fn start(&self) {
+        self.apply_appearance(None);
         self.show_tab();
         helper::sync(&self.prefs);
     }
@@ -247,19 +254,22 @@ impl App {
         let top = whole(TabBar::height(scale));
         let side = whole(SidePanel::width(scale));
         let bottom = if viewer { whole(StatusBar::height(scale)) } else { 0.0 };
+        // The title bar's height; nothing in full screen.
+        let title = (size.height - self.window.contentLayoutRect().size.height).max(0.0);
         let width = (size.width - side).max(0.0);
-        let height = (size.height - top - bottom).max(0.0);
-        self.tabbar.view.setFrame(rect(0.0, 0.0, size.width, top));
+        let height = (size.height - title - top - bottom).max(0.0);
+        self.tabbar.view.setFrame(rect(0.0, title, size.width, top));
         self.tabbar.layout();
-        self.side.view.setFrame(rect(width, top, side, (size.height - top).max(0.0)));
+        self.side.view.setFrame(rect(width, title + top, side, (size.height - title - top).max(0.0)));
         self.side.layout();
-        let editor = rect(0.0, top, width, height);
+        let editor = rect(0.0, title + top, width, height);
+        self.paper.setFrame(editor);
         if self.scroll.frame() != editor {
             self.scroll.setFrame(editor);
         }
         self.preview.view.setFrame(editor);
         self.status.view.setHidden(!viewer);
-        self.status.view.setFrame(rect(0.0, top + height, width, bottom));
+        self.status.view.setFrame(rect(0.0, title + top + height, width, bottom));
         if viewer {
             self.status.layout();
         }
@@ -299,7 +309,6 @@ impl App {
                 line_numbers: self.line_numbers.get(),
                 copy_line_breaks: self.copy_line_breaks.get(),
                 reading: self.zoom.get().reading,
-                dark: self.dark.get(),
                 scale: self.scale(),
             }
         };
@@ -458,6 +467,8 @@ impl App {
                 )
             })
         };
+        // The preview is see-through, so the text under it is taken off screen.
+        self.scroll.setHidden(shown.is_some());
         match shown {
             Some((id, source, folder)) => {
                 self.preview.show(&id, &source, folder.as_deref(), self.reading_scale());
@@ -717,7 +728,6 @@ impl App {
                 }
             }
             Tool::Panel => self.show_panel(),
-            Tool::Theme => self.toggle_theme(),
         }
     }
 
@@ -753,17 +763,14 @@ impl App {
         self.refresh_side();
     }
 
-    fn toggle_theme(&self) {
-        self.prefs.set_bool(keys::DARK_MODE, !self.dark.get());
-        self.reload_theme();
-        blankr_ui::mac::post(messages::THEME_CHANGED, "");
+    /// Applies the glass transparency chosen in the panel's settings.
+    pub fn apply_appearance(&self, transparency: Option<u8>) {
+        let saved = || self.prefs.number(keys::GLASS_TRANSPARENCY).unwrap_or(0.0).clamp(0.0, 100.0) as u8;
+        self.glass.set(transparency.unwrap_or_else(saved));
     }
 
-    pub fn reload_theme(&self) {
-        let dark = self.prefs.bool(keys::DARK_MODE).unwrap_or(true);
-        self.dark.set(dark);
-        set_dark_mode(dark);
-        self.refresh_side();
+    pub fn refresh_glass(&self) {
+        self.glass.refresh();
     }
 
     pub fn toggle_info(&self) {

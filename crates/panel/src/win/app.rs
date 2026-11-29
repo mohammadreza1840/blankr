@@ -14,8 +14,9 @@ use blankr_ui::win::windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESS
 use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::{
-    Debounce, MenuItem, Modifiers, Prefs, WindowSpec, after, alert, beep, create_window, data_directory, every,
-    focused, modifiers, observe, popup_menu, quit_loop, set_dark_mode, show,
+    Debounce, MenuItem, Modifiers, Prefs, WindowSpec, after, alert, beep, create_window, dark, data_directory, every,
+    focused, is_appearance_change, modifiers, observe, popup_menu, quit_loop, set_dark_mode, set_glass_transparency,
+    show, system_dark,
 };
 use blankr_ui::{keys, messages};
 
@@ -209,7 +210,8 @@ impl App {
 
     pub fn start(&self, show: Option<String>) {
         self.prefs.set_string(keys::PANEL_VERSION, VERSION);
-        self.reload_theme();
+        set_dark_mode(system_dark());
+        set_glass_transparency(self.transparency());
         tray::add(self.hub, self.tray_tip(), 10);
         system::follow_foreground();
         // SAFETY: asking to hear when the screen locks, for this window.
@@ -233,9 +235,6 @@ impl App {
                 app.quit();
             });
         });
-        observe(messages::THEME_CHANGED, |_| {
-            super::with(App::reload_theme);
-        });
         #[cfg(feature = "test-hooks")]
         {
             // "key,modifiers": a virtual key code and 1 Ctrl, 2 Shift, 4 Alt.
@@ -254,6 +253,9 @@ impl App {
                 });
             });
             observe("testExitKeys", |held| tools::cleaning::test_exit_keys(held == "1"));
+            observe("testGlass", |value| {
+                super::with(|app| app.choose_transparency(value.parse().unwrap_or(0)));
+            });
         }
         if let Some(tab) = show {
             // After the message loop has started, so the panel can take the keyboard.
@@ -334,6 +336,12 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
+            _ if is_appearance_change(message, lparam) => {
+                after(0.0, || {
+                    super::with(App::apply_appearance);
+                });
+                None
+            }
             other if other == tray::taskbar_created() => {
                 tray::add(self.hub, self.tray_tip(), 3);
                 Some(LRESULT(0))
@@ -342,16 +350,36 @@ impl App {
         }
     }
 
-    pub fn reload_theme(&self) {
-        let dark = self.prefs.bool(keys::DARK_MODE).unwrap_or(true);
-        set_dark_mode(dark);
+    /// How see-through both programs' windows are, from 0 (solid) to 100.
+    pub fn transparency(&self) -> u8 {
+        self.prefs.number(keys::GLASS_TRANSPARENCY).unwrap_or(0.0).clamp(0.0, 100.0) as u8
+    }
+
+    /// Saves the choice and shows it at once, here and in the editor.
+    pub fn choose_transparency(&self, percent: u8) {
+        let percent = percent.min(100);
+        self.prefs.set_number(keys::GLASS_TRANSPARENCY, f64::from(percent));
+        set_glass_transparency(percent);
         if let Some(ui) = self.ui.get() {
-            ui.window.theme_changed();
+            ui.window.apply_glass();
+        }
+        blankr_ui::win::post("editor", messages::APPEARANCE_CHANGED, &percent.to_string());
+    }
+
+    /// Follows the system's light or dark choice and the glass setting.
+    fn apply_appearance(&self) {
+        set_glass_transparency(self.transparency());
+        let changed = system_dark() != dark();
+        set_dark_mode(system_dark());
+        let Some(ui) = self.ui.get() else { return };
+        ui.window.theme_changed();
+        if changed {
             ui.notes.apply_colors();
             ui.history.apply_colors();
-            if ui.window.visible() {
-                self.load_page(self.page.get(), false);
-            }
+        }
+        // Rebuilt for new colors, and so the settings page can say what Windows allows.
+        if ui.window.visible() {
+            self.load_page(self.page.get(), false);
         }
     }
 
@@ -435,14 +463,7 @@ impl App {
             let _ = self.history.borrow().trim(&after_change, now());
         }
         tray::update(self.hub, &self.tray_tip());
-        self.apply_transparency(&after_change);
         self.refresh_history();
-    }
-
-    fn apply_transparency(&self, settings: &Settings) {
-        if let Some(ui) = self.ui.get() {
-            ui.window.set_background_opacity(settings.background_opacity());
-        }
     }
 
     fn toggle_pause(&self) {
@@ -828,7 +849,6 @@ impl App {
             ui
         });
         ui.window.theme_changed();
-        self.apply_transparency(&self.settings());
         ui
     }
 

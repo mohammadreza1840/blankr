@@ -96,15 +96,6 @@ pub struct Settings {
     pub tab: Tab,
     /// Choices made for the utilities on the "Other" tab, by option key.
     pub tool_choices: BTreeMap<String, u32>,
-    /// How see-through the panel's background is, from 0 (solid) to 100 percent.
-    pub transparency: u8,
-}
-
-impl Settings {
-    /// How opaque to draw the panel's background colors, from 1.0 (solid) down to 0.0.
-    pub fn background_opacity(&self) -> f64 {
-        1.0 - f64::from(self.transparency.min(100)) / 100.0
-    }
 }
 
 /// Password managers are never recorded unless the user removes them from the list.
@@ -150,7 +141,6 @@ impl Default for Settings {
             notes_hotkey: Some(Hotkey::standard("N", 45)),
             tab: Tab::Notes,
             tool_choices: BTreeMap::new(),
-            transparency: 0,
         }
     }
 }
@@ -164,8 +154,6 @@ mod tests {
         let s = Settings::default();
         assert!(!s.clipboard_enabled && s.skip_sensitive && !s.paste_automatically);
         assert!(!s.excluded_apps.is_empty());
-        assert_eq!(s.background_opacity(), 1.0, "solid unless asked for");
-        assert_eq!(Settings { transparency: 250, ..s.clone() }.background_opacity(), 0.0);
         let partial: Settings = serde_json::from_str(r#"{"max_items": 50, "unknown": 1}"#).unwrap();
         assert_eq!(partial.max_items, 50);
         assert_eq!(partial.clipboard_hotkey, s.clipboard_hotkey);

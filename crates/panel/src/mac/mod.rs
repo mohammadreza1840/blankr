@@ -193,6 +193,10 @@ pub fn run() {
     let mtm = MainThreadMarker::new().expect("main thread");
     let application = NSApplication::sharedApplication(mtm);
     application.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    #[cfg(feature = "test-hooks")]
+    if let Ok(appearance) = std::env::var("BLANKR_TEST_APPEARANCE") {
+        blankr_ui::mac::force_appearance(appearance == "dark");
+    }
     // SAFETY: plain NSObject initialization.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     application.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));

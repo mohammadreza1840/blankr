@@ -10,6 +10,7 @@ use blankr_core::theme::{EDITOR_BG, NOTE_FONT_SIZE, TEXT, code_color};
 use blankr_core::workspace::{Platform, Workspace};
 use blankr_core::zoom::Zoom;
 use blankr_core::{DocumentKind, editing, highlight, rtf, text::flatten_line_breaks, text::line_count};
+use blankr_ui::keys;
 use blankr_ui::win::richedit::{RichEdit, Span, Style};
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
@@ -21,12 +22,11 @@ use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use blankr_ui::win::windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::{
-    Align, CODE_FACE, Debounce, MenuItem, NOTE_FACE, Prefs, WindowSpec, after, alert, choose_files, client_size,
-    create_window as new_window, data_directory, destroy, dpi_scale, focus, focused, modifiers, move_window,
-    popup_menu, post, quit_loop, redraw_all, set_clipboard_text, set_dark_mode, show, style_title_bar, surface_message,
-    themed, work_area,
+    Align, CODE_FACE, Debounce, Frame, MenuItem, NOTE_FACE, Prefs, WindowSpec, after, alert, apply_glass, choose_files,
+    client_size, create_window as new_window, dark, data_directory, destroy, dpi_scale, focus, focused,
+    is_appearance_change, modifiers, move_window, popup_menu, quit_loop, redraw_all, set_clipboard_text, set_dark_mode,
+    set_glass_transparency, show, surface_message, system_dark, themed, work_area,
 };
-use blankr_ui::{keys, messages};
 
 use super::find::{self, Find};
 use super::gutter::Gutter;
@@ -50,8 +50,15 @@ const HIGHLIGHT_DELAY: f64 = 0.25;
 /// Code is set a little smaller than the Mac's, which Windows draws larger.
 const CODE_POINTS: f64 = blankr_core::theme::CODE_FONT_SIZE - 1.0;
 
+/// The glass setting, which the panel's slider writes.
+fn transparency(prefs: &Prefs) -> u8 {
+    prefs.number(keys::GLASS_TRANSPARENCY).unwrap_or(0.0).clamp(0.0, 100.0) as u8
+}
+
 pub fn create_window() -> HWND {
-    set_dark_mode(Prefs::shared().bool(keys::DARK_MODE).unwrap_or(true));
+    let prefs = Prefs::shared();
+    set_dark_mode(system_dark());
+    set_glass_transparency(transparency(&prefs));
     new_window(
         WindowSpec {
             class: "Blankr.Editor",
@@ -109,7 +116,6 @@ pub struct App {
     zoom: Cell<Zoom>,
     line_numbers: Cell<bool>,
     copy_line_breaks: Cell<bool>,
-    dark: Cell<bool>,
     selection: Cell<Selection>,
     /// The tab whose content the text control is showing; its text is only trusted for
     /// that tab.
@@ -126,7 +132,6 @@ pub struct App {
 impl App {
     pub fn new(window: HWND) -> App {
         let prefs = Prefs::shared();
-        let dark = prefs.bool(keys::DARK_MODE).unwrap_or(true);
         let zoom = Zoom::new(prefs.number(UI_SCALE).unwrap_or(1.0), prefs.number(READING_ZOOM).unwrap_or(1.0));
         let scratch = RichEdit::new(window);
         scratch.detach();
@@ -138,7 +143,6 @@ impl App {
         App {
             line_numbers: Cell::new(prefs.bool(LINE_NUMBERS).unwrap_or(false)),
             copy_line_breaks: Cell::new(prefs.bool(COPY_LINE_BREAKS).unwrap_or(true)),
-            dark: Cell::new(dark),
             prefs,
             window,
             tabbar,
@@ -165,7 +169,6 @@ impl App {
     /// Fills and shows the window. Called once, after the app is reachable from callbacks.
     pub fn start(&self, files: &[PathBuf]) {
         let maximized = self.restore_frame();
-        style_title_bar(self.window);
         let text = self.text.hwnd;
         // SAFETY: windows of this thread. Dropped files open as tabs instead of being
         // embedded in the text.
@@ -318,6 +321,12 @@ impl App {
             WM_CLOSE => {
                 self.close();
                 Some(LRESULT(0))
+            }
+            _ if is_appearance_change(message, lparam) => {
+                after(0.0, || {
+                    super::with(App::apply_appearance);
+                });
+                None
             }
             _ => None,
         }
@@ -566,6 +575,8 @@ impl App {
         move_window(self.preview.view.hwnd, 0, top, main, body);
         show(self.status.view.hwnd, viewer);
         move_window(self.status.view.hwnd, 0, top + body, main, bottom);
+        // Glass shows behind the title bar, the tabs and the toolbars, not behind text.
+        apply_glass(self.window, Frame { top, right: side, bottom });
         self.gutter.redraw();
     }
 
@@ -603,7 +614,6 @@ impl App {
                 line_numbers: self.line_numbers.get(),
                 copy_line_breaks: self.copy_line_breaks.get(),
                 reading: self.zoom.get().reading,
-                dark: self.dark.get(),
                 scale: self.pixels(),
             }
         };
@@ -1052,7 +1062,6 @@ impl App {
                 }
             }
             Tool::Panel => helper::show_panel(&self.prefs),
-            Tool::Theme => self.toggle_theme(),
             Tool::Info => self.info_menu(),
             note_tool => {
                 self.format(note_tool);
@@ -1123,21 +1132,20 @@ impl App {
         self.refresh_side();
     }
 
-    fn toggle_theme(&self) {
-        self.prefs.set_bool(keys::DARK_MODE, !self.dark.get());
-        self.reload_theme();
-        post("panel", messages::THEME_CHANGED, "");
+    /// Follows the system's light or dark choice and the glass setting.
+    pub fn apply_appearance(&self) {
+        set_glass_transparency(transparency(&self.prefs));
+        if system_dark() != dark() {
+            self.change_theme();
+        }
+        self.layout();
+        redraw_all(self.window);
     }
 
-    pub fn reload_theme(&self) {
-        let dark = self.prefs.bool(keys::DARK_MODE).unwrap_or(true);
-        if dark == self.dark.replace(dark) {
-            return;
-        }
+    fn change_theme(&self) {
         // Taken back before the colors change under it.
         self.flush();
-        set_dark_mode(dark);
-        style_title_bar(self.window);
+        set_dark_mode(system_dark());
         let (kind, content) = {
             let workspace = self.workspace.borrow();
             let tab = workspace.active();

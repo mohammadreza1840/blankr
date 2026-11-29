@@ -2,6 +2,7 @@
 
 mod button;
 mod directories;
+mod glass;
 mod ipc;
 mod prefs;
 mod text;
@@ -9,6 +10,7 @@ mod view;
 
 pub use button::{IconButton, Style};
 pub use directories::{data_directory, user_directory};
+pub use glass::{Glass, bubble, on_display_options_changed, reduce_transparency, round_bubble};
 pub use ipc::{observe, post};
 pub use prefs::Prefs;
 pub use text::{apply_edit, toggle_checkbox_at};
@@ -22,8 +24,8 @@ use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSFont, NSFontWeight,
-    NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSTextField, NSView,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor, NSFont, NSFontWeight, NSImage,
+    NSImageSymbolConfiguration, NSLineBreakMode, NSTextField, NSView,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
@@ -90,18 +92,20 @@ macro_rules! chrome_colors {
 }
 
 chrome_colors! {
-    chrome = CHROME;
+    base = BASE;
     separator = SEPARATOR;
     selected_tab = SELECTED_TAB;
     idle_tab = IDLE_TAB;
 }
 
-/// Light or dark for every window of this program.
-pub fn set_dark_mode(dark: bool) {
+/// Windows follow the system's light or dark appearance by themselves. Tests, which must
+/// not change the computer's settings, force one on their own copy instead.
+#[cfg(feature = "test-hooks")]
+pub fn force_appearance(dark: bool) {
     // SAFETY: AppKit's appearance name constants.
     let name = unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
     let appearance = NSAppearance::appearanceNamed(name);
-    NSApplication::sharedApplication(mtm()).setAppearance(appearance.as_deref());
+    objc2_app_kit::NSApplication::sharedApplication(mtm()).setAppearance(appearance.as_deref());
 }
 
 // Text and symbols
