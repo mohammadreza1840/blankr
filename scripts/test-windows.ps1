@@ -1050,6 +1050,11 @@ try {
                 $bottom = Frame-Color $video 1 0.5 0.95
                 $wanted = if (100 + 0.95 * 360 -gt $screen.Height / 2) { "blue" } else { "red" }
                 Check ($top -eq "red" -and $bottom -eq $wanted) "with that part of the screen ($top over $bottom)"
+                # Where the panel was before it stepped aside: 700,300 on screen.
+                if ($open -and 700 -ge $open.X -and 300 -ge $open.Y) {
+                    $seen = Frame-Color $video 1 (600 / 640) (200 / 360)
+                    Check ($seen -eq "red") "nothing of the hidden panel is in it ($seen where it was)"
+                }
             }
         }
         Panel-Send "testCapture" "mode:whole"

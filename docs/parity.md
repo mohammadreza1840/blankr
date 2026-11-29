@@ -3,7 +3,7 @@
 Status of each feature. Update this when something is verified.
 
 - **Unit** — covered by `cargo test` (runs on both platforms in CI).
-- **Mac** — exercised on a Mac with a separate test copy of the app.
+- **Mac** — exercised on a Mac with a separate test copy of the app. The recorder is also run on GitHub's Mac (macOS 15) by `scripts/test-macos-recorder.sh`.
 - **Win CI** — exercised by `scripts/test-windows.ps1` on a Windows build machine.
 - **Hands-on** — needs a person at a real computer; not yet done.
 
@@ -29,11 +29,15 @@ Status of each feature. Update this when something is verified.
 |---|---|---|---|---|
 | Panel stays open when you switch windows; closes from its icon | | partly | clicks on itself and the desktop leave it open | Switching windows on both |
 | Panel closes when another menu bar or tray item is used | ✓ (rules) | | clock click | Other menu bar and tray icons, both |
-| Four icon tabs with tooltips and an active mark | | ✓ | ✓ | |
+| Five icon tabs with tooltips and an active mark | | ✓ | ✓ | |
 | System Monitor: processor, memory, storage, network, battery, graphics, temperature | ✓ (reads the computer) | ✓ (M2 only) | ✓ (virtual machine: no battery or temperature) | A Windows laptop; an Intel Mac |
 | System Monitor reads only while its tab is shown | | ✓ | ✓ | |
 | Theme: System, Light or Dark, in the editor and the panel, kept in step | ✓ | ✓ (forced in the test copy) | ✓ | Changing the real Mac setting |
 | Editor opens compact and square, remembers size and place, maximizes, full screen | | partly (size) | ✓ | Full screen on a Mac |
+| Screen Recorder: entire screen and selected area, pause, 1440p limit, dated names, never overwriting | ✓ (sizes, names, timing, delivery) | ✓ | ✓ | **A real Windows PC; a second display; long recordings** |
+| The panel and its controls are left out of videos | | ✓ (GitHub's Mac) | ✓ (colors in the video checked) | Windows 10 |
+| A recording is saved on quit and recovered after a crash | ✓ (leftover files) | ✓ | ✓ | Power cut, sleep, screen lock, unplugging a display |
+| Screen recording permission on macOS: request and refusal | | | n/a | First recording after installing |
 | Quick Notes | ✓ | ✓ | typing is saved | |
 | Clipboard history: text, images, files | ✓ | ✓ (private clipboard) | ✓ | Real apps |
 | Skipping private copies, secrets, excluded apps | ✓ | ✓ | private mark and token | Password managers |

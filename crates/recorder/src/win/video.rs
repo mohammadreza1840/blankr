@@ -45,11 +45,11 @@ impl Drop for Output {
     }
 }
 
-/// Says which step of saving failed, in test builds.
+/// Says which step of handling a video failed, in test builds.
 fn step<T>(name: &str, result: Result<T>) -> Result<T> {
     #[cfg(feature = "test-hooks")]
     if let Err(error) = &result {
-        eprintln!("saving: {name}: {error}");
+        eprintln!("video: {name}: {error}");
     }
     #[cfg(not(feature = "test-hooks"))]
     let _ = name;
@@ -131,33 +131,39 @@ pub fn describe(video: &Path) -> Option<(u32, u32, f64)> {
 /// check that what was on screen is in the video, the right way up.
 #[cfg(feature = "test-hooks")]
 pub fn pixel_at(video: &Path, seconds: f64, x: f64, y: f64) -> Option<(u8, u8, u8)> {
+    let _media = Media::start().ok()?;
+    step("reading a pixel", read_pixel(video, seconds, x, y)).ok()
+}
+
+#[cfg(feature = "test-hooks")]
+fn read_pixel(video: &Path, seconds: f64, x: f64, y: f64) -> Result<(u8, u8, u8)> {
     use windows::Win32::Media::MediaFoundation::{
-        IMF2DBuffer, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MFCreateMediaType,
-        MFMediaType_Video, MFVideoFormat_RGB32,
+        IMF2DBuffer, MF_MT_DEFAULT_STRIDE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+        MFCreateMediaType, MFMediaType_Video, MFVideoFormat_RGB32,
     };
     use windows::core::Interface;
 
-    let _media = Media::start().ok()?;
     // SAFETY: asks the reader to decode to RGB32 and reads within the locked picture.
     unsafe {
         let mut attributes: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attributes, 1).ok()?;
-        let attributes = attributes?;
-        attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).ok()?;
-        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(video.as_os_str()), &attributes).ok()?;
-        let kind = MFCreateMediaType().ok()?;
-        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ok()?;
-        kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).ok()?;
-        reader.SetCurrentMediaType(VIDEO, None, &kind).ok()?;
-        let size = reader.GetCurrentMediaType(VIDEO).ok()?.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
+        MFCreateAttributes(&mut attributes, 1)?;
+        let attributes = attributes.ok_or_else(Error::empty)?;
+        attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+        let path = HSTRING::from(video.as_os_str());
+        let reader = step("opening", MFCreateSourceReaderFromURL(&path, &attributes))?;
+        let kind = MFCreateMediaType()?;
+        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+        step("asking for colours", reader.SetCurrentMediaType(VIDEO, None, &kind))?;
+        let decoded = reader.GetCurrentMediaType(VIDEO)?;
+        let size = decoded.GetUINT64(&MF_MT_FRAME_SIZE)?;
         let (width, height) = ((size >> 32) as u32, size as u32);
         // The last picture that begins no later than the moment asked for.
         let until = (seconds * 1e7) as i64;
         let mut shown = None;
         loop {
             let (mut flags, mut at, mut sample) = (0u32, 0i64, None);
-            reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)).ok()?;
-            let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+            step("decoding", reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)))?;
             if let Some(sample) = sample {
                 if at > until && shown.is_some() {
                     break;
@@ -167,19 +173,29 @@ pub fn pixel_at(video: &Path, seconds: f64, x: f64, y: f64) -> Option<(u8, u8, u
                     break;
                 }
             }
-            if ended {
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 break;
             }
         }
-        let buffer = shown?.ConvertToContiguousBuffer().ok()?;
-        // Through the two-dimensional interface the first row is the top one.
-        let picture: IMF2DBuffer = buffer.cast().ok()?;
-        let (mut start, mut pitch) = (std::ptr::null_mut(), 0i32);
-        picture.Lock2D(&mut start, &mut pitch).ok()?;
+        let buffer = step("gathering the picture", shown.ok_or_else(Error::empty)?.ConvertToContiguousBuffer())?;
         let (column, row) = ((x * f64::from(width - 1)) as isize, (y * f64::from(height - 1)) as isize);
-        let at = start.offset(row * pitch as isize + column * 4);
-        let color = (*at.add(2), *at.add(1), *at);
-        picture.Unlock2D().ok()?;
-        Some(color)
+        let color = |at: *const u8| (*at.add(2), *at.add(1), *at);
+        // Through the two-dimensional interface the first row is the top one.
+        if let Ok(picture) = buffer.cast::<IMF2DBuffer>() {
+            let (mut start, mut pitch) = (std::ptr::null_mut(), 0i32);
+            picture.Lock2D(&mut start, &mut pitch)?;
+            let found = color(start.offset(row * pitch as isize + column * 4));
+            picture.Unlock2D()?;
+            return Ok(found);
+        }
+        // Plain memory: a negative stride says the rows run from the bottom up.
+        let stride = decoded.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(width as i32 * 4, |s| s as i32);
+        let from_top = if stride < 0 { height as isize - 1 - row } else { row };
+        let place = from_top * (stride as isize).abs() + column * 4;
+        let (mut start, mut length) = (std::ptr::null_mut(), 0u32);
+        buffer.Lock(&mut start, None, Some(&mut length))?;
+        let found = (place + 4 <= length as isize).then(|| color(start.offset(place)));
+        buffer.Unlock()?;
+        found.ok_or_else(Error::empty)
     }
 }
