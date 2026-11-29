@@ -8,6 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
+    NSAccessibility, NSSlider, NSTextAlignment,
     NSApplication, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlStateValueOn, NSFontWeightRegular,
     NSFontWeightSemibold, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSTextDelegate, NSTextField,
     NSTextView, NSTextViewDelegate, NSView,
@@ -36,6 +37,7 @@ const QUIT: isize = 12;
 const LOGIN_SETTINGS: isize = 13;
 const ACCESSIBILITY: isize = 14;
 const PRIVACY: isize = 15;
+const TRANSPARENCY: isize = 16;
 const SIZE: isize = 20;
 const KEEP: isize = 21;
 const ORDER: isize = 22;
@@ -69,6 +71,16 @@ define_class!(
     unsafe impl NSTextViewDelegate for Target {}
 
     impl Target {
+        // Shown while the slider is dragged, so the page is not rebuilt under it.
+        #[unsafe(method(blankrTransparency:))]
+        fn transparency(&self, slider: &NSSlider) {
+            let percent = slider.doubleValue().round().clamp(0.0, 100.0) as u8;
+            super::with(|app| {
+                app.change_settings(|s| s.transparency = percent);
+                app.with_settings_view(|view| view.show_transparency(percent));
+            });
+        }
+
         #[unsafe(method(blankrSetting:))]
         fn setting(&self, sender: &AnyObject) {
             let (tag, on, choice) = if let Some(popup) = sender.downcast_ref::<NSPopUpButton>() {
@@ -91,6 +103,8 @@ pub struct SettingsView {
     target: Retained<Target>,
     message: std::cell::RefCell<String>,
     confirm: Cell<isize>,
+    /// The "40%" beside the transparency slider.
+    percent: std::cell::RefCell<Option<Retained<NSTextField>>>,
 }
 
 /// Lays controls out from top to bottom.
@@ -165,6 +179,34 @@ impl Column<'_> {
         let title = label(text, &font(13.0, unsafe { NSFontWeightRegular }), &NSColor::labelColor());
         title.setFrame(rect(LEFT, self.y + 4.0, 160.0, 17.0));
         self.page.addSubview(&title);
+    }
+
+    /// A 0 to 100 percent slider; returns the label showing its value.
+    fn slider(&mut self, tag: isize, title: &str, value: u8) -> Retained<NSTextField> {
+        self.row_title(title);
+        // SAFETY: the target implements the action and outlives the page.
+        let slider = unsafe {
+            NSSlider::sliderWithValue_minValue_maxValue_target_action(
+                f64::from(value),
+                0.0,
+                100.0,
+                Some(self.target),
+                Some(sel!(blankrTransparency:)),
+                mtm(),
+            )
+        };
+        slider.setTag(tag);
+        slider.setControlSize(NSControlSize::Small);
+        slider.setContinuous(true);
+        NSAccessibility::setAccessibilityLabel(&*slider, Some(&ns(title)));
+        self.place(&slider, LEFT + 170.0, INNER - 214.0, 24.0);
+        // SAFETY: AppKit's weight constant.
+        let shown = label(&format!("{value}%"), &font(12.0, unsafe { NSFontWeightRegular }), &NSColor::secondaryLabelColor());
+        shown.setAlignment(NSTextAlignment::Right);
+        shown.setFrame(rect(WIDTH - LEFT - 40.0, self.y + 4.0, 40.0, 16.0));
+        self.page.addSubview(&shown);
+        self.y += 30.0;
+        shown
     }
 
     fn popup(&mut self, tag: isize, title: &str, choices: &[&str], selected: usize) {
@@ -269,7 +311,13 @@ impl SettingsView {
         view.setDrawsBackground(false);
         // SAFETY: plain NSObject initialization.
         let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm()), init] };
-        SettingsView { view, target, message: Default::default(), confirm: Cell::new(0) }
+        SettingsView { view, target, message: Default::default(), confirm: Cell::new(0), percent: Default::default() }
+    }
+
+    fn show_transparency(&self, percent: u8) {
+        if let Some(label) = self.percent.borrow().as_ref() {
+            label.setStringValue(&ns(&format!("{percent}%")));
+        }
     }
 
     pub fn rebuild(&self, app: &App) {
@@ -289,6 +337,11 @@ impl SettingsView {
         }
         c.checkbox(MENU_BAR, "Keep running in the menu bar", true);
         c.note("Turning this off closes this panel and stops all background activity.", &secondary);
+
+        c.heading("APPEARANCE");
+        let percent = c.slider(TRANSPARENCY, "Transparency", settings.transparency);
+        *self.percent.borrow_mut() = Some(percent);
+        c.note("Lets what is behind the panel show through, softly blurred. 0% is solid.", &secondary);
 
         c.heading("SHORTCUTS");
         c.shortcut(app, Shortcut::Clipboard, "Clipboard history");

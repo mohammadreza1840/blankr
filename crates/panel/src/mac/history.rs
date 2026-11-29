@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use blankr_store::{Item, Kind, now, search};
-use blankr_ui::mac::{Backdrop, Edge, IconButton, Style, chrome, font, label, mtm, ns, rect, symbol};
+use blankr_ui::mac::{Backdrop, Edge, IconButton, Style, font, label, mtm, ns, rect, symbol};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, MainThreadOnly, define_class, msg_send, sel};
@@ -252,7 +252,7 @@ impl HistoryView {
         };
         view.addSubview(&notice_button);
 
-        let footer = Backdrop::new(Some(chrome()), &[Edge::Top]);
+        let footer = Backdrop::new(None, &[Edge::Top]);
         footer.setFrame(rect(0.0, height - FOOTER, WIDTH, FOOTER));
         let count = label("", &font(11.0, regular), &NSColor::tertiaryLabelColor());
         count.setFrame(rect(10.0, 7.0, 260.0, 15.0));

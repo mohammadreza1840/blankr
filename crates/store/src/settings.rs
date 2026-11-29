@@ -84,6 +84,15 @@ pub struct Settings {
     pub notes_hotkey: Option<Hotkey>,
     /// The panel tab last shown: true for Clipboard History.
     pub shows_clipboard: bool,
+    /// How see-through the panel's background is, from 0 (solid) to 100 percent.
+    pub transparency: u8,
+}
+
+impl Settings {
+    /// How opaque to draw the panel's background colors, from 1.0 (solid) down to 0.0.
+    pub fn background_opacity(&self) -> f64 {
+        1.0 - f64::from(self.transparency.min(100)) / 100.0
+    }
 }
 
 /// Password managers are never recorded unless the user removes them from the list.
@@ -120,6 +129,7 @@ impl Default for Settings {
             clipboard_hotkey: Some(Hotkey::standard("V", 9)),
             notes_hotkey: Some(Hotkey::standard("N", 45)),
             shows_clipboard: false,
+            transparency: 0,
         }
     }
 }
@@ -133,6 +143,8 @@ mod tests {
         let s = Settings::default();
         assert!(!s.clipboard_enabled && s.skip_sensitive && !s.paste_automatically);
         assert!(!s.excluded_apps.is_empty());
+        assert_eq!(s.background_opacity(), 1.0, "solid unless asked for");
+        assert_eq!(Settings { transparency: 250, ..s.clone() }.background_opacity(), 0.0);
         let partial: Settings = serde_json::from_str(r#"{"max_items": 50, "unknown": 1}"#).unwrap();
         assert_eq!(partial.max_items, 50);
         assert_eq!(partial.clipboard_hotkey, s.clipboard_hotkey);

@@ -285,7 +285,16 @@ impl App {
             let _ = self.history.borrow().trim(&after_change, now());
         }
         self.update_status_icon();
+        self.apply_transparency(&after_change);
         self.refresh_history();
+    }
+
+    fn apply_transparency(&self, settings: &Settings) {
+        if let Some(ui) = self.ui.get() {
+            let opacity = settings.background_opacity();
+            ui.window.set_background_opacity(opacity);
+            ui.notes.set_background_opacity(opacity);
+        }
     }
 
     pub fn toggle_pause(&self) {
@@ -590,11 +599,16 @@ impl App {
     }
 
     fn ui(&self) -> &Ui {
-        self.ui.get_or_init(|| {
+        if let Some(ui) = self.ui.get() {
+            return ui;
+        }
+        let ui = self.ui.get_or_init(|| {
             let (notes, history, settings) = (NotesView::new(), HistoryView::new(), SettingsView::new());
             let window = PanelWindow::new(&self.delegate, [&notes.view, &history.view, &settings.view]);
             Ui { window, notes, history, settings }
-        })
+        });
+        self.apply_transparency(&self.settings());
+        ui
     }
 
     /// Where the status item is on screen.

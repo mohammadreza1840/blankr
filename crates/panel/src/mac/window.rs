@@ -6,7 +6,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSEventModifierFlags, NSFontWeightRegular, NSMenu, NSMenuItem, NSPanel,
+    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEventModifierFlags, NSFontWeightRegular,
+    NSMenu, NSMenuItem, NSPanel, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+    NSVisualEffectView,
     NSScreen, NSSegmentSwitchTracking, NSSegmentedControl, NSView, NSWindow, NSWindowAnimationBehavior,
     NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask, NSWindowTitleVisibility,
 };
@@ -42,6 +44,8 @@ pub struct PanelWindow {
     tabs: Retained<NSSegmentedControl>,
     gear: Retained<IconButton>,
     pages: [Retained<NSView>; 3],
+    /// The window's own color, thinned to let the blurred background through.
+    tint: Retained<Backdrop>,
 }
 
 fn index(page: Page) -> usize {
@@ -85,11 +89,29 @@ impl PanelWindow {
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setMovable(false);
         panel.setAnimationBehavior(NSWindowAnimationBehavior::UtilityWindow);
-        panel.setBackgroundColor(Some(&chrome()));
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setDelegate(Some(ProtocolObject::from_ref(delegate)));
 
-        let root = Backdrop::new(Some(chrome()), &[]);
+        // From back to front: a blur of whatever is behind the panel, the panel's color,
+        // and the controls.
+        let blur = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm()), frame);
+        blur.setMaterial(NSVisualEffectMaterial::Popover);
+        blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        // Blurred also while another app is active, which is always.
+        blur.setState(NSVisualEffectState::Active);
+        let tint = Backdrop::new(Some(chrome()), &[]);
+        tint.setFrame(frame);
+        tint.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        blur.addSubview(&tint);
+        let root = Backdrop::new(None, &[]);
         root.setFrame(frame);
+        root.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        blur.addSubview(&root);
         let header = Backdrop::new(None, &[Edge::Bottom]);
         let labels = NSArray::from_retained_slice(&[ns("Quick Notes"), ns("Clipboard")]);
         // SAFETY: the delegate implements the action and outlives the control.
@@ -121,8 +143,12 @@ impl PanelWindow {
             root.addSubview(page);
             objc2::Message::retain(page)
         });
-        panel.setContentView(Some(&root));
-        PanelWindow { panel, tabs, gear, pages }
+        panel.setContentView(Some(&blur));
+        PanelWindow { panel, tabs, gear, pages, tint }
+    }
+
+    pub fn set_background_opacity(&self, opacity: f64) {
+        self.tint.setAlphaValue(opacity);
     }
 
     pub fn show_page(&self, page: Page) {

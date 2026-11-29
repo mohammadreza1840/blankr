@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use blankr_core::editing;
 use blankr_store::Notes;
 use blankr_ui::mac::{
-    Backdrop, Debounce, Edge, IconButton, Style, apply_edit, chrome, font, idle_tab, label, mtm, ns, rect,
+    Backdrop, Debounce, Edge, IconButton, Style, apply_edit, dynamic, font, idle_tab, label, mtm, ns, rect,
     selected_tab, separator, text_width, toggle_checkbox_at,
 };
 use objc2::rc::Retained;
@@ -208,6 +208,8 @@ pub struct NotesView {
     strip_scroll: Retained<NSScrollView>,
     strip: Retained<Backdrop>,
     scroll: Retained<NSScrollView>,
+    /// The writing area's color, which can be thinned like the rest of the panel.
+    paper: Retained<Backdrop>,
     text: Retained<NoteText>,
     placeholder: Retained<NSTextField>,
     status: Retained<NSTextField>,
@@ -248,7 +250,9 @@ fn text_area(frame: NSRect) -> (Retained<NSScrollView>, Retained<NoteText>) {
     text.setFont(Some(&font(13.0, unsafe { NSFontWeightRegular })));
     text.setTextColor(Some(&NSColor::labelColor()));
     text.setInsertionPointColor(Some(&NSColor::labelColor()));
-    text.setBackgroundColor(&blankr_ui::mac::dynamic(blankr_core::theme::EDITOR_BG));
+    // The paper behind provides the color.
+    text.setDrawsBackground(false);
+    scroll.setDrawsBackground(false);
     // What you type is what is kept.
     text.setAutomaticQuoteSubstitutionEnabled(false);
     text.setAutomaticDashSubstitutionEnabled(false);
@@ -274,7 +278,11 @@ impl NotesView {
         add.setFrame(rect(WIDTH - 36.0, 7.0, 26.0, 26.0));
         view.addSubview(&add);
 
-        let (scroll, text) = text_area(rect(0.0, CHIPS, WIDTH, height - CHIPS - FOOTER));
+        let area = rect(0.0, CHIPS, WIDTH, height - CHIPS - FOOTER);
+        let paper = Backdrop::new(Some(dynamic(blankr_core::theme::EDITOR_BG)), &[]);
+        paper.setFrame(area);
+        view.addSubview(&paper);
+        let (scroll, text) = text_area(area);
         view.addSubview(&scroll);
 
         let secondary = NSColor::secondaryLabelColor();
@@ -285,7 +293,7 @@ impl NotesView {
         placeholder.setFrame(rect(20.0, height / 2.0 - 20.0, WIDTH - 40.0, 20.0));
         view.addSubview(&placeholder);
 
-        let footer = Backdrop::new(Some(chrome()), &[Edge::Top]);
+        let footer = Backdrop::new(None, &[Edge::Top]);
         footer.setFrame(rect(0.0, height - FOOTER, WIDTH, FOOTER));
         let status = label("", &small, &NSColor::tertiaryLabelColor());
         status.setFrame(rect(10.0, 9.0, 220.0, 15.0));
@@ -322,6 +330,7 @@ impl NotesView {
             strip_scroll,
             strip,
             scroll,
+            paper,
             text,
             placeholder,
             status,
@@ -337,6 +346,10 @@ impl NotesView {
             save: Debounce::default(),
             expiry: Debounce::default(),
         }
+    }
+
+    pub fn set_background_opacity(&self, opacity: f64) {
+        self.paper.setAlphaValue(opacity);
     }
 
     fn say(&self, message: &str) {
