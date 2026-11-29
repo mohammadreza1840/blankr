@@ -27,7 +27,13 @@ Status of each feature in the Rust version. Update this when something is verifi
 
 | Feature | Unit | Mac | Win CI | Hands-on still needed |
 |---|---|---|---|---|
-| Panel stays open until its icon is clicked | | partly | | Switching windows on both |
+| Panel stays open when you switch windows; closes from its icon | | partly | clicks on itself and the desktop leave it open | Switching windows on both |
+| Panel closes when another menu bar or tray item is used | ✓ (rules) | | clock click | Other menu bar and tray icons, both |
+| Four icon tabs with tooltips and an active mark | | ✓ | ✓ | |
+| System Monitor: processor, memory, storage, network, battery, graphics, temperature | ✓ (reads the computer) | ✓ (M2 only) | ✓ (virtual machine: no battery or temperature) | A Windows laptop; an Intel Mac |
+| System Monitor reads only while its tab is shown | | ✓ | ✓ | |
+| Theme: System, Light or Dark, in the editor and the panel, kept in step | ✓ | ✓ (forced in the test copy) | ✓ | Changing the real Mac setting |
+| Editor opens compact and square, remembers size and place, maximizes, full screen | | partly (size) | ✓ | Full screen on a Mac |
 | Quick Notes | ✓ | ✓ | typing is saved | |
 | Clipboard history: text, images, files | ✓ | ✓ (private clipboard) | ✓ | Real apps |
 | Skipping private copies, secrets, excluded apps | ✓ | ✓ | private mark and token | Password managers |
@@ -35,15 +41,18 @@ Status of each feature in the Rust version. Update this when something is verifi
 | Paste straight into the previous app | | | | Both |
 | Global shortcuts | ✓ (wording) | registration | | Pressing them, both |
 | Open at login | | ✓ | | Signing in again, both |
-| Glass: slider, both programs, saved | ✓ (tint levels) | ✓ | saved, solid colors | Appearance on a real Windows 11 PC and an older Mac |
+| Glass over the whole editor and panel: live slider, both programs, saved | ✓ (tint levels) | ✓ | saved, solid black and white, even tint (the machine shows no frosted material) | **How it looks and reads on a real Windows 11 PC**; an older Mac |
 | Keep Awake | | ✓ (assertion listed) | ✓ (request listed) | Screen saver and sleep, both |
 | Cleaning Mode | ✓ (exit rules) | dry run | dry run | **Real keyboard and pointer, both** |
 | Windows installer: install, update, uninstall | | n/a | ✓ | SmartScreen on a real PC |
+| buddi, the panel on its own, beside or without blankr. | ✓ (separate names, data, shortcuts) | ✓ | buddi's own workflow | Both installed on one computer |
 
 The "Win CI" column describes what the script checks. It counts only once the workflow has passed on GitHub.
 
 ## Known differences on Windows
 
 - Dragging selected text to move it inside the editor is off, so that dropped files open as tabs.
-- Glass shows behind the title bar, tabs and toolbars only, and needs Windows 11 22H2 or later.
+- Frosted glass needs Windows 11 22H2 or later; earlier versions keep solid colors.
+- Text boxes and lists are blended with the glass as a whole, so their text is slightly see-through at higher glass levels.
+- The editor draws its own title bar for the glass; it has no Alt+Space window menu.
 - The Markdown preview needs the Microsoft Edge WebView2 runtime (included with Windows 11 and most Windows 10 PCs). Without it a message says how to get it, and the pencil button still shows the source.
