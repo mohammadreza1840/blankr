@@ -1,0 +1,194 @@
+//! Reading and writing documents on Windows. Plain-text files stay plain text, keeping
+//! their line endings; notes that carry formatting are written as RTF so bold, size,
+//! underline and alignment survive.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use blankr_core::rtf;
+use blankr_core::text::{Decoded, decode};
+use blankr_core::theme::{NOTE_FONT_SIZE, Rgba, TEXT, rgb};
+use blankr_core::workspace::Platform;
+use blankr_ui::win::windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+use blankr_ui::win::windows::Win32::System::SystemInformation::GetLocalTime;
+use blankr_ui::win::{NOTE_FACE, desktop_directory, richedit::RichEdit};
+
+/// A tab's text with its formatting.
+#[derive(Debug, Clone, Default)]
+pub struct Content {
+    /// Line breaks are `\n`.
+    pub text: Rc<str>,
+    /// Rich text whose default-colored words are "automatic", so it suits either theme.
+    /// Only kept when there is something plain text can't hold.
+    pub rtf: Option<Rc<[u8]>>,
+    pub formatted: bool,
+    /// The file uses Windows line endings.
+    pub crlf: bool,
+}
+
+/// Text colors that mean "whatever the theme says".
+fn default_colors() -> [Rgba; 3] {
+    [TEXT.light, TEXT.dark, rgb(0x000000)]
+}
+
+impl Content {
+    fn plain(text: &str) -> Content {
+        Content { crlf: text.contains("\r\n"), text: text.replace("\r\n", "\n").into(), ..Content::default() }
+    }
+
+    /// The content of a rich text control.
+    pub fn from_control(edit: &RichEdit, crlf: bool) -> Content {
+        let text = edit.text().into();
+        let rtf = edit.rtf().map(|data| rtf::to_automatic_color(&data, &default_colors()));
+        let formatted = rtf.as_deref().is_some_and(|data| rtf::has_formatting(data, NOTE_FONT_SIZE));
+        let keep = formatted || rtf.as_deref().is_some_and(rtf::has_custom_color);
+        Content { text, rtf: rtf.filter(|_| keep).map(Rc::from), formatted, crlf }
+    }
+
+    fn with_line_endings(&self) -> String {
+        if self.crlf { self.text.replace('\n', "\r\n") } else { self.text.to_string() }
+    }
+}
+
+/// Text in the computer's own legacy encoding.
+fn decode_legacy(data: &[u8]) -> Option<String> {
+    // SAFETY: the first call sizes the buffer the second one fills.
+    unsafe {
+        let length = MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), data, None);
+        let mut units = vec![0u16; usize::try_from(length).ok().filter(|&l| l > 0)?];
+        let written = MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), data, Some(&mut units));
+        units.truncate(usize::try_from(written).ok()?);
+        Some(String::from_utf16_lossy(&units))
+    }
+}
+
+fn is_rich_text(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rtf"))
+}
+
+/// Writes beside the file and moves into place, so a crash never leaves half a file.
+fn write_atomically(path: &Path, data: &[u8]) -> io::Result<()> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy();
+    let partial = path.with_file_name(format!("~{name}.{}.blankr", std::process::id()));
+    std::fs::write(&partial, data)?;
+    std::fs::rename(&partial, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&partial);
+    })
+}
+
+pub struct WinPlatform {
+    /// A hidden text control that converts between rich and plain text.
+    pub scratch: RichEdit,
+}
+
+impl WinPlatform {
+    /// Plain text as a rich document in the note style.
+    fn rich(&self, text: &str) -> Option<Vec<u8>> {
+        self.scratch.set_text(text);
+        self.scratch.set_base_style(NOTE_FACE, NOTE_FONT_SIZE, TEXT.light);
+        self.scratch.rtf().map(|data| rtf::to_automatic_color(&data, &default_colors()))
+    }
+
+    fn read_rtf(&self, data: &[u8]) -> Option<Content> {
+        if !data.starts_with(b"{\\rtf") || !self.scratch.set_rtf(data) {
+            return None;
+        }
+        let data = rtf::to_automatic_color(data, &default_colors());
+        let content = Content {
+            text: self.scratch.text().into(),
+            formatted: rtf::has_formatting(&data, NOTE_FONT_SIZE),
+            rtf: Some(data.into()),
+            crlf: true,
+        };
+        self.scratch.set_text("");
+        Some(content)
+    }
+}
+
+impl Platform for WinPlatform {
+    type Content = Content;
+
+    fn empty(&self) -> Content {
+        Content { crlf: true, ..Content::default() }
+    }
+
+    fn code_content(&self, text: &str) -> Content {
+        Content::plain(text)
+    }
+
+    fn plain_text(&self, content: &Content) -> String {
+        content.with_line_endings()
+    }
+
+    fn is_empty(&self, content: &Content) -> bool {
+        content.text.is_empty()
+    }
+
+    fn has_formatting(&self, content: &Content) -> bool {
+        content.formatted
+    }
+
+    fn read_document(&self, path: &Path) -> io::Result<Content> {
+        let unreadable = || io::Error::new(io::ErrorKind::InvalidData, "not readable text");
+        let data = std::fs::read(path)?;
+        if is_rich_text(path) {
+            return self.read_rtf(&data).ok_or_else(unreadable);
+        }
+        match decode(&data) {
+            Decoded::Text(text) => Ok(Content::plain(&text)),
+            Decoded::Binary => Err(unreadable()),
+            Decoded::UnknownEncoding => decode_legacy(&data).map(|t| Content::plain(&t)).ok_or_else(unreadable),
+        }
+    }
+
+    fn write_document(&self, content: &Content, path: &Path) -> io::Result<()> {
+        if !is_rich_text(path) {
+            return write_atomically(path, content.with_line_endings().as_bytes());
+        }
+        match &content.rtf {
+            Some(data) => write_atomically(path, data),
+            None => {
+                let data = self.rich(&content.text).ok_or_else(|| io::Error::other("could not create RTF"))?;
+                write_atomically(path, &data)
+            }
+        }
+    }
+
+    // "BLKW1 <f|p> <crlf|lf>\n", then rich or plain text.
+    fn encode_snapshot(&self, content: &Content) -> Option<Vec<u8>> {
+        let (kind, body) = match &content.rtf {
+            Some(data) => ('f', &data[..]),
+            None => ('p', content.text.as_bytes()),
+        };
+        let endings = if content.crlf { "crlf" } else { "lf" };
+        let mut out = format!("BLKW1 {kind} {endings}\n").into_bytes();
+        out.extend_from_slice(body);
+        Some(out)
+    }
+
+    fn decode_snapshot(&self, data: &[u8]) -> Option<Content> {
+        let newline = data.iter().position(|&b| b == b'\n')?;
+        let (header, body) = (std::str::from_utf8(&data[..newline]).ok()?, &data[newline + 1..]);
+        let mut parts = header.split(' ');
+        if parts.next()? != "BLKW1" {
+            return None;
+        }
+        let (kind, crlf) = (parts.next()?, parts.next()? == "crlf");
+        let content = match kind {
+            "f" => self.read_rtf(body)?,
+            _ => Content { text: std::str::from_utf8(body).ok()?.into(), ..Content::default() },
+        };
+        Some(Content { crlf, ..content })
+    }
+
+    fn desktop_directory(&self) -> Option<PathBuf> {
+        desktop_directory().filter(|p| p.is_dir())
+    }
+
+    fn timestamp_name(&self) -> String {
+        // SAFETY: a query returning a plain structure.
+        let t = unsafe { GetLocalTime() };
+        format!("{:04}-{:02}-{:02}_{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)
+    }
+}

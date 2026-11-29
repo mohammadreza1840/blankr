@@ -26,3 +26,7 @@ objc2-quartz-core.workspace = true
 objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 block2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+webview2-com.workspace = true
+windows-core.workspace = true

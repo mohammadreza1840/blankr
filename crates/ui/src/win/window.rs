@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use blankr_core::theme::{Pair, Rgba};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HBRUSH, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RDW_ALLCHILDREN,
     RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
@@ -421,7 +421,10 @@ pub fn set_dark_mode(on: bool) {
 /// Matches a window's title bar to the theme.
 pub fn style_title_bar(hwnd: HWND) {
     let on = BOOL::from(dark());
-    // SAFETY: a BOOL attribute.
+    // The title bar shares the chrome's color, so it and the tab bar read as one surface.
+    // (Windows 11; earlier versions ignore it.)
+    let caption = colorref(themed(blankr_core::theme::CHROME));
+    // SAFETY: a BOOL and a COLORREF attribute.
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -429,6 +432,42 @@ pub fn style_title_bar(hwnd: HWND) {
             std::ptr::from_ref(&on).cast(),
             size_of::<BOOL>() as u32,
         );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            std::ptr::from_ref(&caption).cast(),
+            size_of::<COLORREF>() as u32,
+        );
+    }
+}
+
+/// Replaces the clipboard with plain text.
+pub fn set_clipboard_text(owner: HWND, text: &str) -> bool {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    let units = wide(text);
+    // SAFETY: the memory is filled while locked and owned by the clipboard once set.
+    unsafe {
+        let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) else { return false };
+        let target = GlobalLock(memory).cast::<u16>();
+        if target.is_null() {
+            let _ = GlobalFree(Some(memory));
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(units.as_ptr(), target, units.len());
+        let _ = GlobalUnlock(memory);
+        if OpenClipboard(Some(owner)).is_err() {
+            let _ = GlobalFree(Some(memory));
+            return false;
+        }
+        let set = EmptyClipboard().is_ok() && SetClipboardData(CF_UNICODETEXT, Some(HANDLE(memory.0))).is_ok();
+        let _ = CloseClipboard();
+        if !set {
+            let _ = GlobalFree(Some(memory));
+        }
+        set
     }
 }
 

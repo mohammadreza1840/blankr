@@ -1,0 +1,1215 @@
+//! The editor window: it holds the open tabs and keeps every view in step with them.
+//!
+//! Windows calls back synchronously while it is being updated, so the workspace is only
+//! borrowed long enough to read or change it, never across a call that might re-enter.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+
+use blankr_core::theme::{EDITOR_BG, NOTE_FONT_SIZE, TEXT, code_color};
+use blankr_core::workspace::{Platform, Workspace};
+use blankr_core::zoom::Zoom;
+use blankr_core::{DocumentKind, editing, highlight, rtf, text::flatten_line_breaks, text::line_count};
+use blankr_ui::win::richedit::{RichEdit, Span, Style};
+use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use blankr_ui::win::windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+use blankr_ui::win::windows::Win32::System::Ole::RevokeDragDrop;
+use blankr_ui::win::windows::Win32::UI::Controls::NMHDR;
+use blankr_ui::win::windows::Win32::UI::Controls::RichEdit::EN_SELCHANGE;
+use blankr_ui::win::windows::Win32::UI::HiDpi::GetDpiForSystem;
+use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::*;
+use blankr_ui::win::windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
+use blankr_ui::win::{
+    Align, CODE_FACE, Debounce, MenuItem, NOTE_FACE, Prefs, WindowSpec, after, alert, choose_files, client_size,
+    create_window as new_window, data_directory, destroy, dpi_scale, focus, focused, modifiers, move_window,
+    popup_menu, post, quit_loop, redraw_all, set_clipboard_text, set_dark_mode, show, style_title_bar,
+    surface_message, themed, work_area,
+};
+use blankr_ui::{keys, messages};
+
+use super::find::{self, Find};
+use super::gutter::Gutter;
+use super::helper;
+use super::overlays::{StatusBar, ZoomBadge};
+use super::platform::{Content, WinPlatform};
+use super::preview::Preview;
+use super::sidepanel::{Model, Selection, SidePanel, Tool};
+use super::tabbar::{TabBar, TabInfo};
+
+/// Preference keys, shared with the Mac version.
+const LINE_NUMBERS: &str = "showLineNumbers";
+const COPY_LINE_BREAKS: &str = "copyPreservesLineBreaks";
+const UI_SCALE: &str = "uiScale";
+const READING_ZOOM: &str = "readingZoom";
+const WINDOW_FRAME: &str = "windowFrame";
+
+/// Typing pauses this long before the session is snapshotted, as insurance against crashes.
+const AUTOSAVE_DELAY: f64 = 2.0;
+const HIGHLIGHT_DELAY: f64 = 0.25;
+/// Code is set a little smaller than the Mac's, which Windows draws larger.
+const CODE_POINTS: f64 = blankr_core::theme::CODE_FONT_SIZE - 1.0;
+
+pub fn create_window() -> HWND {
+    set_dark_mode(Prefs::shared().bool(keys::DARK_MODE).unwrap_or(true));
+    new_window(
+        WindowSpec {
+            class: "Blankr.Editor",
+            title: "Blankr.",
+            style: WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            ex_style: WINDOW_EX_STYLE::default(),
+            frame: RECT { left: 100, top: 100, right: 860, bottom: 860 },
+            parent: None,
+        },
+        Box::new(|hwnd, message, wparam, lparam| {
+            if let Some(result) = super::with(|app| app.message(message, wparam, lparam)).flatten() {
+                return Some(result);
+            }
+            if message == WM_DESTROY {
+                quit_loop();
+            }
+            surface_message(hwnd, message, wparam, lparam, &|canvas| {
+                canvas.fill(canvas.bounds(), themed(EDITOR_BG));
+            })
+        }),
+    )
+}
+
+fn dropped_files(drop: HDROP) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    // SAFETY: reading and then releasing the dropped list.
+    unsafe {
+        let count = DragQueryFileW(drop, u32::MAX, None);
+        for index in 0..count {
+            let length = DragQueryFileW(drop, index, None) as usize;
+            let mut buffer = vec![0u16; length + 1];
+            DragQueryFileW(drop, index, Some(&mut buffer));
+            let path = PathBuf::from(blankr_ui::win::from_wide(&buffer));
+            if path.is_file() {
+                paths.push(path);
+            }
+        }
+        DragFinish(drop);
+    }
+    paths
+}
+
+pub struct App {
+    prefs: Prefs,
+    window: HWND,
+    tabbar: TabBar,
+    side: SidePanel,
+    status: StatusBar,
+    badge: ZoomBadge,
+    preview: Preview,
+    gutter: Gutter,
+    text: RichEdit,
+    find: Find,
+    workspace: RefCell<Workspace<WinPlatform>>,
+    zoom: Cell<Zoom>,
+    line_numbers: Cell<bool>,
+    copy_line_breaks: Cell<bool>,
+    dark: Cell<bool>,
+    selection: Cell<Selection>,
+    /// The tab whose content the text control is showing; its text is only trusted for
+    /// that tab.
+    displayed: RefCell<String>,
+    renaming: RefCell<Option<String>>,
+    line_count: Cell<usize>,
+    /// Ctrl+wheel movement not yet worth a zoom step.
+    wheel: Cell<i32>,
+    highlight: Debounce,
+    autosave: Debounce,
+    selecting: Debounce,
+}
+
+impl App {
+    pub fn new(window: HWND) -> App {
+        let prefs = Prefs::shared();
+        let dark = prefs.bool(keys::DARK_MODE).unwrap_or(true);
+        let zoom = Zoom::new(prefs.number(UI_SCALE).unwrap_or(1.0), prefs.number(READING_ZOOM).unwrap_or(1.0));
+        let scratch = RichEdit::new(window);
+        scratch.detach();
+        let workspace = Workspace::open(WinPlatform { scratch }, data_directory());
+        let text = RichEdit::new(window);
+        let gutter = Gutter::new(window, text);
+        let (tabbar, side, status) = (TabBar::new(window), SidePanel::new(window), StatusBar::new(window));
+        let (preview, badge) = (Preview::new(window), ZoomBadge::new(window));
+        App {
+            line_numbers: Cell::new(prefs.bool(LINE_NUMBERS).unwrap_or(false)),
+            copy_line_breaks: Cell::new(prefs.bool(COPY_LINE_BREAKS).unwrap_or(true)),
+            dark: Cell::new(dark),
+            prefs,
+            window,
+            tabbar,
+            side,
+            status,
+            badge,
+            preview,
+            gutter,
+            text,
+            find: Find::default(),
+            workspace: RefCell::new(workspace),
+            zoom: Cell::new(zoom),
+            selection: Cell::default(),
+            displayed: RefCell::default(),
+            renaming: RefCell::default(),
+            line_count: Cell::new(0),
+            wheel: Cell::new(0),
+            highlight: Debounce::default(),
+            autosave: Debounce::default(),
+            selecting: Debounce::default(),
+        }
+    }
+
+    /// Fills and shows the window. Called once, after the app is reachable from callbacks.
+    pub fn start(&self, files: &[PathBuf]) {
+        let maximized = self.restore_frame();
+        style_title_bar(self.window);
+        let text = self.text.hwnd;
+        // SAFETY: windows of this thread. Dropped files open as tabs instead of being
+        // embedded in the text.
+        unsafe {
+            let _ = RevokeDragDrop(text);
+            DragAcceptFiles(self.window, true);
+            DragAcceptFiles(text, true);
+        }
+        blankr_ui::win::subclass(
+            text,
+            Box::new(|_, message, wparam, lparam| super::with(|app| app.text_message(message, wparam, lparam)).flatten()),
+        );
+        self.show_tab();
+        // SAFETY: showing this program's window.
+        unsafe {
+            let _ = ShowWindow(self.window, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
+        }
+        self.refocus();
+        self.open_files(files);
+        helper::sync(&self.prefs);
+    }
+
+    pub fn show_window(&self) {
+        // SAFETY: bringing this program's window forward.
+        unsafe {
+            if IsIconic(self.window).as_bool() {
+                let _ = ShowWindow(self.window, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(self.window);
+        }
+        self.refocus();
+    }
+
+    /// Puts the window where it was; the first time, a square sized to the display.
+    /// Returns whether it was maximized.
+    fn restore_frame(&self) -> bool {
+        let saved = self.prefs.string(WINDOW_FRAME).and_then(|text| {
+            let n: Vec<i32> = text.split(',').filter_map(|p| p.parse().ok()).collect();
+            let [left, top, right, bottom, maximized] = n[..] else { return None };
+            let area = RECT { left, top, right, bottom };
+            // SAFETY: a query. A display that has since been unplugged is ignored.
+            let visible = unsafe { !MonitorFromRect(&area, MONITOR_DEFAULTTONULL).is_invalid() };
+            visible.then_some((area, maximized != 0))
+        });
+        if let Some((area, maximized)) = saved {
+            let placement = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                showCmd: SW_HIDE.0 as u32,
+                rcNormalPosition: area,
+                ..Default::default()
+            };
+            // SAFETY: a placement this program saved earlier.
+            unsafe {
+                let _ = SetWindowPlacement(self.window, &placement);
+            }
+            return maximized;
+        }
+        let screen = work_area(self.window);
+        let (width, height) = (screen.right - screen.left, screen.bottom - screen.top);
+        let shorter = width.min(height);
+        let side = ((f64::from(shorter) * 0.75) as i32).max((600.0 * dpi_scale(self.window)) as i32).min(shorter);
+        move_window(self.window, screen.left + (width - side) / 2, screen.top + (height - side) / 2, side, side);
+        false
+    }
+
+    fn save_frame(&self) {
+        let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        // SAFETY: a valid out parameter.
+        if unsafe { GetWindowPlacement(self.window, &mut placement) }.is_ok() {
+            let area = placement.rcNormalPosition;
+            // A window closed while minimized comes back as it was before.
+            let maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
+                || placement.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0
+                    && placement.showCmd == SW_SHOWMINIMIZED.0 as u32;
+            let value = format!("{},{},{},{},{}", area.left, area.top, area.right, area.bottom, u8::from(maximized));
+            self.prefs.set_string(WINDOW_FRAME, &value);
+        }
+    }
+
+    // Window messages
+
+    fn message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        if message == find::message() {
+            self.find.handle(lparam, self.text);
+            return Some(LRESULT(0));
+        }
+        match message {
+            WM_SIZE => {
+                self.layout();
+                None
+            }
+            WM_MOVE => {
+                self.preview.moved();
+                None
+            }
+            WM_GETMINMAXINFO => {
+                let scale = dpi_scale(self.window);
+                // SAFETY: Windows passes a MINMAXINFO.
+                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                info.ptMinTrackSize = POINT { x: (600.0 * scale) as i32, y: (400.0 * scale) as i32 };
+                Some(LRESULT(0))
+            }
+            WM_DPICHANGED => {
+                // SAFETY: Windows passes the suggested rectangle.
+                let area = unsafe { *(lparam.0 as *const RECT) };
+                move_window(self.window, area.left, area.top, area.right - area.left, area.bottom - area.top);
+                after(0.0, || {
+                    super::with(App::refresh);
+                });
+                Some(LRESULT(0))
+            }
+            WM_ACTIVATE => {
+                let inactive = wparam.0 & 0xFFFF == 0;
+                after(0.0, move || {
+                    super::with(|app| if inactive { app.snapshot() } else { app.refocus() });
+                });
+                Some(LRESULT(0))
+            }
+            WM_SETFOCUS => {
+                self.refocus();
+                Some(LRESULT(0))
+            }
+            WM_COMMAND if lparam.0 == self.text.hwnd.0 as isize => {
+                match (wparam.0 >> 16) as u32 {
+                    EN_CHANGE => self.text_changed(),
+                    EN_VSCROLL => self.gutter.redraw(),
+                    _ => {}
+                }
+                Some(LRESULT(0))
+            }
+            WM_NOTIFY => {
+                // SAFETY: Windows passes a notification header.
+                let header = unsafe { &*(lparam.0 as *const NMHDR) };
+                if header.hwndFrom == self.text.hwnd && header.code == EN_SELCHANGE {
+                    self.selecting.schedule(0.0, || {
+                        super::with(App::update_selection);
+                    });
+                }
+                None
+            }
+            WM_DROPFILES => {
+                self.open_files(&dropped_files(HDROP(wparam.0 as *mut _)));
+                Some(LRESULT(0))
+            }
+            WM_QUERYENDSESSION => {
+                self.save_all();
+                Some(LRESULT(1))
+            }
+            WM_CLOSE => {
+                self.close();
+                Some(LRESULT(0))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn close(&self) {
+        self.finish_rename();
+        self.save_all();
+        self.save_frame();
+        self.find.close();
+        self.preview.hide();
+        destroy(self.window);
+    }
+
+    fn text_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        match message {
+            WM_PAINT => {
+                // Any repaint may have scrolled.
+                self.gutter.scrolled();
+                None
+            }
+            WM_LBUTTONDOWN if self.kind() == DocumentKind::Note => {
+                let point = POINT { x: i32::from(lparam.0 as i16), y: i32::from((lparam.0 >> 16) as i16) };
+                self.text.toggle_checkbox_at(point).then(|| {
+                    focus(self.text.hwnd);
+                    LRESULT(0)
+                })
+            }
+            WM_CONTEXTMENU => {
+                self.context_menu(lparam);
+                Some(LRESULT(0))
+            }
+            WM_DROPFILES => {
+                self.open_files(&dropped_files(HDROP(wparam.0 as *mut _)));
+                Some(LRESULT(0))
+            }
+            _ => None,
+        }
+    }
+
+    fn context_menu(&self, lparam: LPARAM) {
+        let at = if lparam.0 == -1 {
+            let mut point = self.text.position(self.text.selection().0);
+            // SAFETY: converting a point of this control to the screen.
+            unsafe {
+                let _ = blankr_ui::win::windows::Win32::Graphics::Gdi::ClientToScreen(self.text.hwnd, &mut point);
+            }
+            point
+        } else {
+            blankr_ui::win::cursor_position()
+        };
+        focus(self.text.hwnd);
+        let editable = !self.text.read_only();
+        let selected = self.text.selection().1 > 0;
+        let item = |id, title, enabled| MenuItem::Command { id, title, checked: false, enabled };
+        let chosen = popup_menu(
+            self.window,
+            at,
+            &[
+                item(1, "Undo\tCtrl+Z", editable && self.text.can_undo()),
+                MenuItem::Separator,
+                item(2, "Cut\tCtrl+X", editable && selected),
+                item(3, "Copy\tCtrl+C", selected),
+                item(4, "Paste\tCtrl+V", editable),
+                MenuItem::Separator,
+                item(5, "Select All\tCtrl+A", true),
+            ],
+        );
+        match chosen {
+            Some(1) => self.text.undo(),
+            Some(2) => self.text.cut(),
+            Some(3) => {
+                if !self.copy() {
+                    self.text.copy();
+                }
+            }
+            Some(4) => self.text.paste_plain(),
+            Some(5) => self.text.select_all(),
+            _ => {}
+        }
+    }
+
+    // Keyboard
+
+    /// Sees each message before it is delivered; true means it has been dealt with.
+    pub fn accelerator(&self, message: &MSG) -> bool {
+        let ours = message.hwnd == self.window
+            // SAFETY: a query.
+            || unsafe { IsChild(self.window, message.hwnd).as_bool() };
+        if !ours {
+            return false;
+        }
+        if message.message == WM_MOUSEWHEEL {
+            if !modifiers().control {
+                return false;
+            }
+            let turned = self.wheel.get() + i32::from((message.wParam.0 >> 16) as i16);
+            // Touchpads report many small movements; a mouse wheel one notch of 120.
+            let steps = turned / 120;
+            self.wheel.set(turned % 120);
+            for _ in 0..steps.abs() {
+                self.zoom_step(steps > 0);
+            }
+            return true;
+        }
+        if message.message != WM_KEYDOWN {
+            return false;
+        }
+        let key = message.wParam.0 as u32;
+        let held = modifiers();
+        let in_text = message.hwnd == self.text.hwnd;
+        if key == u32::from(VK_F3.0) {
+            self.find.again(self.window, self.text, !held.shift);
+            return true;
+        }
+        if key == u32::from(VK_RETURN.0) && in_text && !held.control && !held.alt && !held.shift {
+            return self.insert_newline();
+        }
+        // Ctrl+Alt is AltGr on many keyboards, which types characters.
+        if !held.control || held.alt {
+            return false;
+        }
+        if in_text {
+            let note = !self.kind().is_viewer();
+            match u8::try_from(key).unwrap_or(0) {
+                // In code these do nothing; left to the control they would style it.
+                letter @ (b'B' | b'I' | b'U') => {
+                    if note {
+                        self.format(match letter {
+                            b'B' => Tool::Bold,
+                            b'I' => Tool::Italic,
+                            _ => Tool::Underline,
+                        });
+                    }
+                    return true;
+                }
+                b'Z' if held.shift => {
+                    self.text.redo();
+                    return true;
+                }
+                b'C' => return self.copy(),
+                _ if key == u32::from(VK_INSERT.0) => return self.copy(),
+                _ => {}
+            }
+        }
+        self.shortcut(key, held.shift)
+    }
+
+    /// A Ctrl shortcut that works wherever the keyboard is.
+    pub fn shortcut(&self, key: u32, shift: bool) -> bool {
+        match VIRTUAL_KEY(key as u16) {
+            VK_T => self.new_tab(),
+            VK_O => self.present_open_panel(),
+            VK_W => self.close(),
+            VK_F if !self.preview.is_visible() => self.find.open(self.window, self.text, false),
+            VK_H if !self.preview.is_visible() => self.find.open(self.window, self.text, true),
+            VK_G => self.find.again(self.window, self.text, !shift),
+            VK_E => self.find.use_selection(self.text),
+            VK_L if shift => self.toggle_line_numbers(),
+            VK_OEM_PLUS | VK_ADD => self.zoom_step(true),
+            VK_OEM_MINUS | VK_SUBTRACT => self.zoom_step(false),
+            VK_0 | VK_NUMPAD0 => self.zoom_reset(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Copies the selection if it needs special handling; false leaves it to the control.
+    fn copy(&self) -> bool {
+        let (start, length) = self.text.selection();
+        let viewer = self.kind().is_viewer();
+        if length == 0 || (!viewer && self.copy_line_breaks.get()) {
+            return false;
+        }
+        // Code is copied as exact plain text, line breaks and all.
+        let mut text = self.text.text_range(start, length);
+        if !viewer {
+            text = flatten_line_breaks(&text);
+        }
+        set_clipboard_text(self.window, &text.replace('\n', "\r\n"));
+        true
+    }
+
+    // State
+
+    fn kind(&self) -> DocumentKind {
+        self.workspace.borrow().active().kind
+    }
+
+    /// The app's own zoom (Windows scales for the display itself).
+    fn scale(&self) -> f64 {
+        self.zoom.get().app_scale(1.0)
+    }
+
+    /// Markdown and code text also carries its own reading zoom.
+    fn reading_scale(&self) -> f64 {
+        self.scale() * self.zoom.get().reading
+    }
+
+    fn text_scale(&self) -> f64 {
+        if self.kind().is_viewer() { self.reading_scale() } else { self.scale() }
+    }
+
+    /// Pixels per design unit for everything around the text.
+    fn pixels(&self) -> f64 {
+        self.scale() * dpi_scale(self.window)
+    }
+
+    // Layout and chrome
+
+    fn layout(&self) {
+        let (width, height) = client_size(self.window);
+        if width == 0 || height == 0 {
+            return;
+        }
+        let scale = self.pixels();
+        let viewer = self.kind().is_viewer();
+        let whole = |v: f64| v.round() as i32;
+        let top = whole(TabBar::height(scale));
+        let side = whole(SidePanel::width(scale));
+        let bottom = if viewer { whole(StatusBar::height(scale)) } else { 0 };
+        let main = (width - side).max(0);
+        let body = (height - top - bottom).max(0);
+        move_window(self.tabbar.view.hwnd, 0, 0, width, top);
+        self.tabbar.layout();
+        move_window(self.side.view.hwnd, main, top, side, (height - top).max(0));
+        self.side.layout();
+
+        let preview = self.preview.is_visible();
+        let numbers = self.line_numbers.get() && !preview;
+        let text_pixels = self.text_scale() * dpi_scale(self.window);
+        let gutter = if numbers { self.gutter.width(text_pixels) } else { 0 };
+        show(self.gutter.view.hwnd, numbers);
+        show(self.text.hwnd, !preview);
+        move_window(self.gutter.view.hwnd, 0, top, gutter, body);
+        move_window(self.text.hwnd, gutter, top, (main - gutter).max(0), body);
+        // Notes get roomy margins; with the gutter showing, less on the side.
+        let (side_margin, top_margin) = match (viewer, numbers) {
+            (true, _) => (12.0, 14.0),
+            (false, true) => (20.0, 40.0),
+            (false, false) => (48.0, 40.0),
+        };
+        self.text.set_zoom(self.text_scale() * dpi_scale(self.window) / system_scale());
+        let (x, y) = (whole(side_margin * text_pixels), whole(top_margin * text_pixels));
+        self.text.set_padding(x, y, x, 0);
+        move_window(self.preview.view.hwnd, 0, top, main, body);
+        show(self.status.view.hwnd, viewer);
+        move_window(self.status.view.hwnd, 0, top + body, main, bottom);
+        self.gutter.redraw();
+    }
+
+    fn refresh_tabs(&self) {
+        // Rebuilding the tabs would throw away the field being typed into.
+        if self.renaming.borrow().is_some() {
+            return;
+        }
+        let tabs = {
+            let workspace = self.workspace.borrow();
+            workspace
+                .tabs()
+                .iter()
+                .map(|t| TabInfo {
+                    id: t.id.clone(),
+                    title: t.title(),
+                    custom_title: t.custom_title.clone(),
+                    path: t.file.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    selected: t.id == workspace.selected_id(),
+                })
+                .collect()
+        };
+        self.tabbar.show(tabs, self.pixels());
+    }
+
+    fn refresh_side(&self) {
+        let model = {
+            let workspace = self.workspace.borrow();
+            let tab = workspace.active();
+            Model {
+                kind: tab.kind,
+                editing: tab.editing,
+                wraps: tab.wraps,
+                selection: self.selection.get(),
+                line_numbers: self.line_numbers.get(),
+                copy_line_breaks: self.copy_line_breaks.get(),
+                reading: self.zoom.get().reading,
+                dark: self.dark.get(),
+                scale: self.pixels(),
+            }
+        };
+        self.side.show(model);
+    }
+
+    fn refresh_status(&self) {
+        let (kind, editing, path) = {
+            let workspace = self.workspace.borrow();
+            let tab = workspace.active();
+            (tab.kind, tab.editing, tab.file.as_ref().map(|p| p.to_string_lossy().into_owned()))
+        };
+        if !kind.is_viewer() {
+            return;
+        }
+        let mode = match (kind, editing) {
+            (DocumentKind::Markdown, true) => "Editing source",
+            (DocumentKind::Markdown, false) => "Preview",
+            (_, true) => "Editing",
+            (_, false) => "Read-only",
+        };
+        let lines = self.line_count.get();
+        let plural = if lines == 1 { "" } else { "s" };
+        let left = format!("{}  \u{00B7}  {} line{plural}", kind.display_name(), grouped(lines));
+        self.status.show(&left, mode, path.as_deref(), self.pixels());
+    }
+
+    /// Redraws everything around the text and applies the zoom.
+    fn refresh(&self) {
+        self.refresh_tabs();
+        self.refresh_side();
+        self.refresh_status();
+        self.layout();
+        self.preview.set_zoom(self.reading_scale());
+    }
+
+    // Text
+
+    /// Takes the live text back from the text control.
+    fn flush(&self) {
+        let id = self.displayed.borrow().clone();
+        // Nothing can have changed in read-only text.
+        if id.is_empty() || self.text.read_only() {
+            return;
+        }
+        let (viewer, crlf) = {
+            let workspace = self.workspace.borrow();
+            (workspace.active().kind.is_viewer(), workspace.active().content.crlf)
+        };
+        let content = if viewer {
+            Content { text: self.text.text().into(), rtf: None, formatted: false, crlf }
+        } else {
+            Content::from_control(&self.text, crlf)
+        };
+        self.workspace.borrow_mut().set_active_content(&id, content);
+    }
+
+    fn configure_text(&self) {
+        let (kind, editable, wraps) = {
+            let workspace = self.workspace.borrow();
+            let tab = workspace.active();
+            (tab.kind, tab.editable(), tab.wraps)
+        };
+        self.text.set_read_only(!editable);
+        self.text.set_spellcheck(!kind.is_viewer());
+        self.text.set_wrapping(!kind.is_viewer() || wraps);
+    }
+
+    /// Puts a tab's content into the text control in the current theme.
+    fn load_text(&self, kind: DocumentKind, content: &Content) {
+        self.text.set_background(themed(EDITOR_BG));
+        if !kind.is_viewer()
+            && let Some(data) = &content.rtf
+            && self.text.set_rtf(&rtf::with_default_color(data, themed(TEXT)))
+        {
+            return;
+        }
+        let (face, points) = if kind.is_viewer() { (CODE_FACE, CODE_POINTS) } else { (NOTE_FACE, NOTE_FONT_SIZE) };
+        self.text.set_text("");
+        self.text.set_base_style(face, points, themed(TEXT));
+        self.text.set_text(&content.text);
+        self.text.set_base_style(face, points, themed(TEXT));
+    }
+
+    /// Loads the selected tab into the text control.
+    fn show_tab(&self) {
+        let (id, kind, content) = {
+            let workspace = self.workspace.borrow();
+            let tab = workspace.active();
+            (tab.id.clone(), tab.kind, tab.content.clone())
+        };
+        self.highlight.cancel();
+        // Until the new text is in place, the control belongs to no tab.
+        self.displayed.borrow_mut().clear();
+        self.line_count.set(line_count(&content.text));
+        self.update_preview();
+        self.load_text(kind, &content);
+        self.configure_text();
+        self.text.set_selection(0, 0);
+        // Undo history belongs to the text that was just swapped out.
+        self.text.empty_undo();
+        *self.displayed.borrow_mut() = id;
+        self.gutter.text_changed();
+        self.refresh();
+        self.tabbar.reveal_selected();
+        if kind.is_viewer() {
+            self.schedule_highlight(0.0);
+        }
+        self.update_selection();
+        after(0.0, || {
+            super::with(|app| {
+                // Each tab opens at its top, even if layout was still settling.
+                app.text.scroll_to_start();
+                app.refocus();
+            });
+        });
+    }
+
+    /// Colors code after a short pause. A newer request, or a tab switch, replaces it.
+    fn schedule_highlight(&self, delay: f64) {
+        self.highlight.schedule(delay, || {
+            super::with(App::highlight_now);
+        });
+    }
+
+    fn highlight_now(&self) {
+        let Some(language) = self.kind().source_language() else { return };
+        let text = self.text.text();
+        self.line_count.set(line_count(&text));
+        let spans: Vec<Span> = highlight::highlight(&text, language)
+            .unwrap_or_default()
+            .iter()
+            .map(|token| {
+                use highlight::Role;
+                Span {
+                    start: token.start,
+                    len: token.len,
+                    color: themed(code_color(token.role).unwrap_or(TEXT)),
+                    bold: matches!(token.role, Role::Heading | Role::Strong),
+                    italic: matches!(token.role, Role::Emphasis | Role::Comment),
+                }
+            })
+            .collect();
+        self.text.highlight(themed(TEXT), &spans);
+        self.refresh_status();
+    }
+
+    fn update_preview(&self) {
+        let shown = {
+            let workspace = self.workspace.borrow();
+            let tab = workspace.active();
+            tab.shows_preview().then(|| {
+                (
+                    tab.id.clone(),
+                    workspace.platform.plain_text(&tab.content),
+                    tab.file.as_ref().and_then(|f| f.parent()).map(PathBuf::from),
+                )
+            })
+        };
+        match shown {
+            Some((id, source, folder)) => {
+                self.preview.show(&id, &source, folder.as_deref(), self.reading_scale());
+            }
+            None => self.preview.hide(),
+        }
+    }
+
+    pub fn refocus(&self) {
+        // A find box keeps the keyboard until the editor window is clicked.
+        if self.renaming.borrow().is_some() {
+            return;
+        }
+        if self.preview.is_visible() {
+            self.preview.focus();
+        } else if focused() != self.text.hwnd {
+            focus(self.text.hwnd);
+        }
+    }
+
+    fn text_changed(&self) {
+        if self.displayed.borrow().is_empty() {
+            return;
+        }
+        let (first, viewer) = {
+            let mut workspace = self.workspace.borrow_mut();
+            let first = workspace.mark_edited();
+            (first, workspace.active().kind.is_viewer())
+        };
+        self.gutter.text_changed();
+        if self.line_numbers.get() {
+            // The gutter widens as the line count gains digits.
+            let width = self.gutter.width(self.text_scale() * dpi_scale(self.window));
+            if width == client_size(self.gutter.view.hwnd).0 {
+                self.gutter.redraw();
+            } else {
+                self.layout();
+            }
+        }
+        if viewer {
+            self.schedule_highlight(HIGHLIGHT_DELAY);
+        }
+        if first {
+            self.refresh_tabs();
+        }
+        self.autosave.schedule(AUTOSAVE_DELAY, || {
+            super::with(App::snapshot);
+        });
+    }
+
+    fn update_selection(&self) {
+        if self.kind().is_viewer() {
+            return;
+        }
+        let (start, _) = self.text.selection();
+        let (_, line) = self.text.line_at(start);
+        let state = Selection {
+            format: self.text.format(),
+            checklist: editing::is_checklist_line(&line),
+            numbered: editing::numbered_prefix(&line).is_some(),
+        };
+        if state != self.selection.get() {
+            self.selection.set(state);
+            self.refresh_side();
+        }
+    }
+
+    /// Return in code keeps the indentation; in notes it continues lists. Returns true
+    /// when handled here.
+    fn insert_newline(&self) -> bool {
+        if self.text.read_only() {
+            return false;
+        }
+        let (start, length) = self.text.selection();
+        let (line_start, line) = self.text.line_at(start);
+        let edit = if self.kind().is_viewer() {
+            let before = self.text.text_range(line_start, start.saturating_sub(line_start));
+            Some(editing::code_newline(&before, start, length))
+        } else if !self.text.is_empty() {
+            editing::note_newline(&line, line_start, start, length)
+        } else {
+            None
+        };
+        let Some(edit) = edit else { return false };
+        self.text.apply(&edit);
+        self.text.scroll_to_caret();
+        true
+    }
+
+    // Tabs
+
+    pub fn new_tab(&self) {
+        self.finish_rename();
+        self.flush();
+        self.workspace.borrow_mut().add_tab();
+        self.show_tab();
+    }
+
+    pub fn tab_clicked(&self, id: &str, rename: bool) {
+        if rename {
+            if self.renaming.borrow().as_deref() == Some(id) {
+                return;
+            }
+            self.finish_rename();
+            self.select_tab(id);
+            *self.renaming.borrow_mut() = Some(id.to_owned());
+            self.tabbar.begin_rename(id);
+        } else {
+            self.select_tab(id);
+            self.refocus();
+        }
+    }
+
+    fn select_tab(&self, id: &str) {
+        self.finish_rename();
+        if self.workspace.borrow().selected_id() == id {
+            return;
+        }
+        self.flush();
+        if self.workspace.borrow_mut().select(id) {
+            self.show_tab();
+        }
+    }
+
+    pub fn rename_changed(&self, id: &str) {
+        if self.renaming.borrow().as_deref() != Some(id) {
+            return;
+        }
+        if let Some(draft) = self.tabbar.draft(id) {
+            self.workspace.borrow_mut().set_title_draft(id, &draft);
+        }
+    }
+
+    pub fn finish_rename(&self) {
+        let Some(id) = self.renaming.borrow_mut().take() else { return };
+        self.workspace.borrow_mut().commit_title(&id);
+        self.tabbar.end_rename();
+        self.refresh_tabs();
+        // Not when the whole program lost the keyboard.
+        // SAFETY: a query.
+        if unsafe { GetForegroundWindow() } == self.window {
+            self.refocus();
+        }
+    }
+
+    pub fn close_tab(&self, id: &str) {
+        self.finish_rename();
+        self.flush();
+        let before = self.workspace.borrow().selected_id().to_owned();
+        let result = self.workspace.borrow_mut().close(id);
+        if let Err(error) = result {
+            self.alert(
+                &format!("Blankr. couldn't save \u{201C}{}\u{201D}.", error.title),
+                "The tab was left open so nothing is lost.",
+            );
+            return;
+        }
+        let changed = self.workspace.borrow().selected_id() != before;
+        if changed {
+            self.show_tab();
+        } else {
+            self.refresh_tabs();
+            self.refocus();
+        }
+    }
+
+    pub fn open_files(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        self.finish_rename();
+        self.flush();
+        let failed = self.workspace.borrow_mut().open_files(paths);
+        if failed.len() < paths.len() {
+            self.show_tab();
+        }
+        for path in failed {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.alert(
+                &format!("Blankr. couldn't open \u{201C}{name}\u{201D}."),
+                "Blankr. shows notes, Markdown and code. This file isn't text it can read (it may be an image, \
+                 archive or other binary file).",
+            );
+        }
+    }
+
+    fn present_open_panel(&self) {
+        let paths = choose_files(self.window, "Open notes, Markdown or code", &[("All files", "*.*")]);
+        self.open_files(&paths);
+    }
+
+    fn alert(&self, message: &str, detail: &str) {
+        let (message, detail) = (message.to_owned(), detail.to_owned());
+        // Deferred so it also works for files opened before the window is on screen.
+        after(0.0, move || {
+            super::with(|app| alert(Some(app.window), &message, &detail));
+        });
+    }
+
+    // Saving
+
+    /// Saves every tab to disk and records the open tabs for the next launch.
+    fn save_all(&self) {
+        self.autosave.cancel();
+        self.flush();
+        if let Err(error) = self.workspace.borrow_mut().save_all_for_termination() {
+            eprintln!("Blankr. could not record the session: {error}");
+        }
+    }
+
+    /// Crash insurance that never touches the user's files.
+    fn snapshot(&self) {
+        self.autosave.cancel();
+        self.flush();
+        if let Err(error) = self.workspace.borrow().save_session() {
+            eprintln!("Blankr. could not record the session: {error}");
+        }
+    }
+
+    // Commands
+
+    /// A note tool. Always true, so it can answer a shortcut.
+    fn format(&self, tool: Tool) -> bool {
+        if self.text.read_only() {
+            return true;
+        }
+        let (start, length) = self.text.selection();
+        let styled = |style| {
+            self.text.toggle(style);
+            length > 0
+        };
+        let changed = match tool {
+            Tool::Bold => styled(Style::Bold),
+            Tool::Italic => styled(Style::Italic),
+            Tool::Underline => styled(Style::Underline),
+            Tool::Larger | Tool::Smaller => {
+                self.text.grow_font(if tool == Tool::Larger { 1 } else { -1 });
+                length > 0
+            }
+            Tool::AlignLeft | Tool::AlignCenter | Tool::AlignRight => {
+                self.text.set_alignment(match tool {
+                    Tool::AlignCenter => Align::Center,
+                    Tool::AlignRight => Align::Right,
+                    _ => Align::Left,
+                });
+                !self.text.is_empty()
+            }
+            Tool::Checklist => {
+                let previous =
+                    (start > 0).then(|| self.text.text_range(start - 1, 1).chars().next()).flatten();
+                self.text.apply(&editing::insert_checklist(previous, start, length));
+                true
+            }
+            Tool::NumberedList => {
+                let (line_start, line) = self.text.line_at(start);
+                let previous = (line_start > 0).then(|| self.text.line_at(line_start - 1).1);
+                self.text.apply(&editing::toggle_numbered(&line, line_start, previous.as_deref(), start));
+                true
+            }
+            _ => false,
+        };
+        // Changes of appearance aren't always reported by the control.
+        if changed {
+            self.text_changed();
+        }
+        self.update_selection();
+        self.refocus();
+        true
+    }
+
+    pub fn run(&self, tool: Tool) {
+        match tool {
+            Tool::LineNumbers => self.toggle_line_numbers(),
+            Tool::CopyLineBreaks => self.toggle_copy_line_breaks(),
+            Tool::Preview => self.set_editing(false),
+            Tool::Source => self.set_editing(true),
+            Tool::ToggleEditing => {
+                let editing = self.workspace.borrow().active().editing;
+                self.set_editing(!editing);
+            }
+            Tool::ZoomIn => self.zoom_step(true),
+            Tool::ZoomOut => self.zoom_step(false),
+            Tool::ResetReading => self.zoom_reset(),
+            Tool::Wrap => {
+                let wraps = self.workspace.borrow().active().wraps;
+                if self.workspace.borrow_mut().set_wraps(!wraps) {
+                    self.apply_mode();
+                }
+            }
+            Tool::Panel => helper::show_panel(&self.prefs),
+            Tool::Theme => self.toggle_theme(),
+            Tool::Info => self.info_menu(),
+            note_tool => {
+                self.format(note_tool);
+                return;
+            }
+        }
+        if tool != Tool::Panel {
+            // The keyboard goes back to the text, not the button just clicked.
+            self.refocus();
+        }
+    }
+
+    /// Windows has no menu bar here, so the info button also holds the menu's commands.
+    fn info_menu(&self) {
+        let background = self.prefs.bool(keys::RUN_IN_BACKGROUND).unwrap_or(false);
+        let about = |id, title| MenuItem::Command { id, title, checked: false, enabled: false };
+        let chosen = popup_menu(
+            self.window,
+            self.side.info_position(),
+            &[
+                MenuItem::new(1, "New Tab\tCtrl+T"),
+                MenuItem::new(2, "Open\u{2026}\tCtrl+O"),
+                MenuItem::Separator,
+                MenuItem::new(3, "Quick Notes && Clipboard"),
+                MenuItem::Command { id: 4, title: "Run in System Tray", checked: background, enabled: true },
+                MenuItem::Separator,
+                about(10, "Blankr."),
+                about(11, "Sabiq Sabry"),
+                about(12, "novusian"),
+                about(13, "\u{00A9} 2026 novusian. All rights reserved."),
+            ],
+        );
+        match chosen {
+            Some(1) => self.new_tab(),
+            Some(2) => self.present_open_panel(),
+            Some(3) => helper::show_panel(&self.prefs),
+            Some(4) => helper::set_enabled(&self.prefs, !background),
+            _ => {}
+        }
+    }
+
+    /// Re-applies the tab's mode without reloading its text, keeping selection and undo.
+    fn apply_mode(&self) {
+        self.update_preview();
+        self.configure_text();
+        self.refresh();
+    }
+
+    fn set_editing(&self, editing: bool) {
+        self.flush();
+        if !self.workspace.borrow_mut().set_editing(editing) {
+            return;
+        }
+        self.apply_mode();
+    }
+
+    fn toggle_line_numbers(&self) {
+        let on = !self.line_numbers.get();
+        self.line_numbers.set(on);
+        self.prefs.set_bool(LINE_NUMBERS, on);
+        self.apply_mode();
+    }
+
+    fn toggle_copy_line_breaks(&self) {
+        let on = !self.copy_line_breaks.get();
+        self.copy_line_breaks.set(on);
+        self.prefs.set_bool(COPY_LINE_BREAKS, on);
+        self.refresh_side();
+    }
+
+    fn toggle_theme(&self) {
+        self.prefs.set_bool(keys::DARK_MODE, !self.dark.get());
+        self.reload_theme();
+        post("panel", messages::THEME_CHANGED, "");
+    }
+
+    pub fn reload_theme(&self) {
+        let dark = self.prefs.bool(keys::DARK_MODE).unwrap_or(true);
+        if dark == self.dark.replace(dark) {
+            return;
+        }
+        // Taken back before the colors change under it.
+        self.flush();
+        set_dark_mode(dark);
+        style_title_bar(self.window);
+        let (kind, content) = {
+            let workspace = self.workspace.borrow();
+            let tab = workspace.active();
+            (tab.kind, tab.content.clone())
+        };
+        let custom = content.rtf.as_deref().is_some_and(rtf::has_custom_color);
+        if !kind.is_viewer() && custom {
+            // Recoloring everything would lose the note's own colors, so it is reloaded.
+            self.show_tab();
+        } else {
+            self.text.set_colors(themed(TEXT), themed(EDITOR_BG));
+            if kind.is_viewer() {
+                self.schedule_highlight(0.0);
+            }
+        }
+        self.tabbar.theme_changed();
+        self.side.theme_changed();
+        self.preview.theme_changed();
+        self.refresh();
+        redraw_all(self.window);
+    }
+
+    // Zoom
+
+    /// Applies a zoom change, remembers it and shows the new level.
+    fn change_zoom(&self, change: impl FnOnce(&mut Zoom, bool)) {
+        let before = self.zoom.get();
+        let mut zoom = before;
+        change(&mut zoom, self.kind().is_viewer());
+        if zoom == before {
+            return;
+        }
+        self.zoom.set(zoom);
+        self.prefs.set_number(UI_SCALE, zoom.ui_scale);
+        self.prefs.set_number(READING_ZOOM, zoom.reading);
+        self.refresh();
+        let value = if zoom.reading != before.reading { zoom.reading } else { zoom.ui_scale };
+        let scale = self.pixels();
+        let width = client_size(self.window).0;
+        self.badge.flash(Zoom::percent(value), scale, width, (48.0 * scale) as i32);
+    }
+
+    pub fn zoom_step(&self, zoom_in: bool) {
+        self.change_zoom(|zoom, reading| zoom.step(reading, zoom_in));
+    }
+
+    fn zoom_reset(&self) {
+        self.change_zoom(|zoom, reading| zoom.reset(reading));
+    }
+
+    /// The preview was zoomed with the mouse or touchpad.
+    pub fn preview_zoomed(&self, factor: f64) {
+        let app = self.scale();
+        self.change_zoom(|zoom, _| *zoom = Zoom::new(zoom.ui_scale, factor / app));
+        self.preview.set_zoom(self.reading_scale());
+    }
+}
+
+fn system_scale() -> f64 {
+    // SAFETY: a query.
+    f64::from(unsafe { GetDpiForSystem() }.max(96)) / 96.0
+}
+
+/// 12345 as "12,345".
+fn grouped(number: usize) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}

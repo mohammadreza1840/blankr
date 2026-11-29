@@ -28,6 +28,10 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::core::GUID;
 
+/// The typeface of notes, and of Markdown source and code.
+pub const NOTE_FACE: &str = "Segoe UI";
+pub const CODE_FACE: &str = "Consolas";
+
 /// A test copy keeps everything in a folder of its own and uses its own names, so it
 /// never touches an installed Blankr. Only builds made for testing look for this.
 pub fn test_directory() -> Option<PathBuf> {

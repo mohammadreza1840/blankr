@@ -255,6 +255,30 @@ pub fn page(body: &str, base: Option<&Path>) -> String {
     )
 }
 
+/// Points relative links at the files next to the document, for web views that can't be
+/// given a base address. Links to places within the page are left alone.
+pub fn link_local_files(html: &str, base: &Path, address: impl Fn(&Path) -> String) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some(found) = html[from..].find("<a href=\"") {
+        let value = from + found + "<a href=\"".len();
+        let Some(length) = html[value..].find('"') else { break };
+        from = value + length;
+        let link = html[value..from].replace("&amp;", "&");
+        if link.starts_with('#') {
+            continue;
+        }
+        if let Some(path) = local_path(&link, base) {
+            out.push_str(&html[copied..value]);
+            out.push_str(&address(&path).replace('&', "&amp;").replace('"', "%22"));
+            copied = from;
+        }
+    }
+    out.push_str(&html[copied..]);
+    out
+}
+
 /// Web views won't read local files for a string of HTML, so images the document references
 /// next to itself (`![](shot.png)`) are embedded as data URLs. Only image files are read.
 fn inline_local_images(html: &str, base: &Path) -> String {
@@ -500,5 +524,15 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn local_links_become_full_addresses() {
+        let html = render("[a](other.md) [b](https://example.com) [c](#top) [d](mailto:x@example.com)");
+        let linked = link_local_files(&html, Path::new("/notes"), |p| format!("file://{}", p.display()));
+        assert!(linked.contains("href=\"file:///notes/other.md\""), "{linked}");
+        assert!(linked.contains("href=\"https://example.com\""));
+        assert!(linked.contains("href=\"#top\""));
+        assert!(linked.contains("href=\"mailto:x@example.com\""));
     }
 }

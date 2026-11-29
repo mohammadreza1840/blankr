@@ -59,34 +59,27 @@ pub fn stop_timer(id: usize) {
 
 /// Runs only the last action scheduled once things have been quiet for a moment.
 #[derive(Default)]
-pub struct Debounce(Cell<Option<usize>>);
+pub struct Debounce(RefCell<Option<Rc<Cell<usize>>>>);
 
 impl Debounce {
     pub fn schedule(&self, seconds: f64, action: impl FnOnce() + 'static) {
         self.cancel();
-        // A finished timer's id may be reused, so it forgets itself before running.
-        let mine = Rc::new(Cell::new(0));
-        let seen = mine.clone();
+        // The id of the waiting timer; zero once it has run, because Windows reuses ids.
+        let waiting = Rc::new(Cell::new(0));
+        let seen = waiting.clone();
         let id = after(seconds, move || {
             seen.set(0);
             action();
         });
-        mine.set(id);
-        self.0.set(Some(id));
-        PENDING.with(|p| p.borrow_mut().insert(id, mine));
+        waiting.set(id);
+        *self.0.borrow_mut() = Some(waiting);
     }
 
     pub fn cancel(&self) {
-        if let Some(id) = self.0.take() {
-            let live = PENDING.with(|p| p.borrow_mut().remove(&id)).is_some_and(|m| m.get() == id);
-            if live {
-                stop_timer(id);
-            }
+        if let Some(waiting) = self.0.borrow_mut().take()
+            && waiting.get() != 0
+        {
+            stop_timer(waiting.get());
         }
     }
-}
-
-thread_local! {
-    /// Which debounced timers have not run yet.
-    static PENDING: RefCell<HashMap<usize, Rc<Cell<usize>>>> = RefCell::new(HashMap::new());
 }

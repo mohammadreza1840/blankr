@@ -232,6 +232,20 @@ impl RichEdit {
         self.stream_in(PLAIN_UNICODE, &bytes);
     }
 
+    /// Runs `change` with a read-only control briefly writable: the rich edit control
+    /// refuses programmatic changes too.
+    fn writable<R>(&self, change: impl FnOnce() -> R) -> R {
+        let locked = self.read_only();
+        if locked {
+            self.set_read_only(false);
+        }
+        let result = change();
+        if locked {
+            self.set_read_only(true);
+        }
+        result
+    }
+
     fn stream_in(&self, format: usize, data: &[u8]) -> bool {
         let mut reading = Reading { data, at: 0 };
         let mut stream = EDITSTREAM {
@@ -239,7 +253,7 @@ impl RichEdit {
             dwError: 0,
             pfnCallback: Some(read_chunk),
         };
-        send_ref(self.hwnd, EM_STREAMIN, format, &mut stream);
+        self.writable(|| send_ref(self.hwnd, EM_STREAMIN, format, &mut stream));
         let error = stream.dwError;
         self.empty_undo();
         error == 0
@@ -451,16 +465,26 @@ impl RichEdit {
 
     // Appearance
 
+    /// For a control used only to convert text: unseen, and silent.
+    pub fn detach(&self) {
+        send(self.hwnd, EM_SETEVENTMASK, 0, 0);
+        window::show(self.hwnd, false);
+    }
+
+    pub fn set_background(&self, background: Rgba) {
+        send(self.hwnd, EM_SETBKGNDCOLOR, 0, colorref(background).0 as isize);
+        window::style_scrollbars(self.hwnd);
+    }
+
     /// The background, and the color of all text.
     pub fn set_colors(&self, text: Rgba, background: Rgba) {
-        send(self.hwnd, EM_SETBKGNDCOLOR, 0, colorref(background).0 as isize);
+        self.set_background(background);
         let mut format = char_format(CFM_COLOR);
         format.Base.crTextColor = colorref(text);
         self.quietly(|| {
             send_ref(self.hwnd, EM_SETCHARFORMAT, SCF_ALL as usize, &mut format);
             send_ref(self.hwnd, EM_SETCHARFORMAT, SCF_DEFAULT as usize, &mut format);
         });
-        window::style_scrollbars(self.hwnd);
     }
 
     /// Puts all text, and what is typed next, in one plain style.
@@ -489,7 +513,7 @@ impl RichEdit {
                 let _ = document.Undo(SUSPEND);
                 let _ = document.Freeze();
             }
-            change();
+            self.writable(change);
             if let Some(document) = &document {
                 let _ = document.Unfreeze();
                 let _ = document.Undo(RESUME);
