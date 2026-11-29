@@ -1059,6 +1059,26 @@ try {
             }
         }
         Panel-Send "testCapture" "mode:whole"
+
+        # Closed again, the panel leaves nothing behind on the screen. Another program
+        # records it, so this is what is really shown, not what the panel leaves out.
+        if ($RecorderTool -and $open) {
+            Check (Wait-For { [Native]::IsWindowVisible($window) } 5) "the panel is back after recording"
+            [Native]::PostMessage($window, 0x0100, [IntPtr]0x1B, [IntPtr]1) | Out-Null   # Escape
+            Check (Wait-For { -not [Native]::IsWindowVisible($window) } 5) "and closes"
+            Rest 1
+            Screenshot "recorder-closed"
+            $stage = Join-Path $Output "stage"
+            & $RecorderTool $stage screen | Out-Null
+            $shown = @(Get-ChildItem (Join-Path $stage "Desktop") -Filter *.mp4 -ErrorAction SilentlyContinue)[0].FullName
+            foreach ($point in @(@(700, 300), @(700, 600))) {
+                $x, $y = $point
+                $seen = Frame-Color $shown 1 ($x / $screen.Width) ($y / $screen.Height)
+                $behind = if ($y -lt $screen.Height / 2) { "red" } else { "blue" }
+                Check ($seen -eq $behind) "nothing is left on screen at $x,$y ($seen)"
+            }
+            Remove-Item $stage -Recurse -Force
+        }
     } catch { Stopped "Screen Recorder" $_ }
     if ($halves) { $halves.Close(); $halves.Dispose() }
 
