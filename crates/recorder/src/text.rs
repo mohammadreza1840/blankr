@@ -32,6 +32,8 @@ pub const SHOW_MAC: &str = "Show in Finder";
 pub const SHOW_WINDOWS: &str = "Show in folder";
 pub const RECOVERED: &str = "An unfinished recording was saved to your Desktop";
 pub const FAILED: &str = "The recording couldn\u{2019}t be saved";
+/// After the reason, when the recording is still there to be saved.
+pub const KEPT: &str = "It is kept, and saving it is tried again when the app next starts.";
 
 // macOS permission.
 pub const PERMISSION_TITLE: &str = "Screen Recording permission needed";

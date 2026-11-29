@@ -195,6 +195,11 @@ pub(crate) fn deliver(
     Ok(finished)
 }
 
+/// What to say when [`deliver`] failed: why, and that nothing is lost.
+pub(crate) fn kept(why: String) -> String {
+    format!("{why}\n{}", text::KEPT)
+}
+
 /// Puts a copy of `video` at `wanted`, or at the next free name. Neither way of doing
 /// it can replace a file that is already there.
 fn place(video: &Path, wanted: &Path) -> Result<PathBuf, String> {

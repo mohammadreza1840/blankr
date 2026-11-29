@@ -305,6 +305,6 @@ impl Worker {
         // The writer keeps the file to itself until it is released.
         drop(encoder);
         deliver(&request.unfinished, &request.finished, |from: &Path, to: &Path| recover(from, to))
-            .map_err(|error| ran.err().or_else(|| closed.err().map(|e| e.message())).unwrap_or(error))
+            .map_err(|error| crate::kept(ran.err().or_else(|| closed.err().map(|e| e.message())).unwrap_or(error)))
     }
 }

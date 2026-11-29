@@ -37,6 +37,7 @@ Status of each feature. Update this when something is verified.
 | Screen Recorder: entire screen and selected area, pause, 1440p limit, dated names, never overwriting | ✓ (sizes, names, timing, delivery) | ✓ | ✓ | **A real Windows PC; a second display; long recordings** |
 | The panel and its controls are left out of videos | | ✓ (GitHub's Mac) | ✓ (colors in the video checked) | Windows 10 |
 | A recording is saved on quit and recovered after a crash | ✓ (leftover files) | ✓ | ✓ | Power cut, sleep, screen lock, unplugging a display |
+| A video that can't be saved is kept, said to be kept, and saved at the next start | ✓ (kept) | ✓ | ✓ | A really full disk |
 | Screen recording permission on macOS: request and refusal | | | n/a | First recording after installing |
 | Quick Notes | ✓ | ✓ | typing is saved | |
 | Clipboard history: text, images, files | ✓ | ✓ (private clipboard) | ✓ | Real apps |

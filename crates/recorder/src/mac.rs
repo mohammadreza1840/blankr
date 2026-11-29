@@ -292,7 +292,7 @@ fn close_file(shared: &Arc<Shared>) -> Result<PathBuf, String> {
     }
     // A writer that failed, as on a full disk, still leaves a readable beginning.
     let _ = wait.recv_timeout(PATIENCE);
-    deliver(&shared.request.unfinished, &shared.request.finished, recover)
+    deliver(&shared.request.unfinished, &shared.request.finished, recover).map_err(crate::kept)
 }
 
 fn frame_time() -> Duration {
