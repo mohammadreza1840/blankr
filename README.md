@@ -1,100 +1,98 @@
 # Blankr.
 
-A minimal, native **macOS** notes app: open it, write, close. Nothing else in the way.
+A minimal notes app for **macOS** and **Windows**: open it, write, close. Nothing else in the way. Written in Rust, using each system's own controls.
 
 [![Blankr. launch video: type a note, close it and it's already on your Desktop; the formatting panel, code and Markdown viewing, and dark mode](docs/media/blankr-launch.gif)](docs/media/blankr-launch.mp4)
 
 <sub>▶ The 25-second launch video, playing silently above. [Watch it with sound (MP4)](docs/media/blankr-launch.mp4).</sub>
 
-**Download the app:** grab the latest DMG from **[GitHub Releases](https://github.com/sabiqsabry/blankr/releases/latest)** or **[Products on sabiq.dev](https://sabiq.dev/products)**. This repository holds **source code** for developers and for the upcoming Windows version.
+## Download
 
----
+| | |
+|---|---|
+| macOS 13 or later (Apple silicon and Intel) | [Blankr-macOS.dmg](https://github.com/sabiqsabry/blankr/releases/latest/download/Blankr-macOS.dmg) |
+| Windows 10 or 11 (64-bit) | [Blankr-Windows-Setup.exe](https://github.com/sabiqsabry/blankr/releases/latest/download/Blankr-Windows-Setup.exe) |
+| Product page | [sabiq.dev/products](https://sabiq.dev/products) |
 
-## Why Blankr.
+One download holds everything: the editor and the menu bar / system tray panel.
 
-- **Browser-style tabs** — several documents at once; each tab keeps its own text, formatting, and optional file association.
-- **Auto-save** — when you close a tab, quit, or shut down, every tab with content is saved: back to the file it was opened from, or to your **Desktop** as `<tab title>.txt` (or a timestamp when untitled). Notes with formatting are saved as `.rtf` so it isn't lost. Existing files are never overwritten — a clash becomes `Notes 2.txt`.
-- **Picks up where you left off** — open tabs come back on the next launch.
-- **Rename tabs** — double-click a tab title to give it a custom name; a note Blankr. saved for you is renamed on disk to match.
-- **Markdown viewer** — `.md` files open fully rendered (headings, tables, task lists, highlighted code blocks, images, links); flip to the source with the pencil.
-- **Code viewer** — 80+ languages detected from the file (JS/TS, Python, Swift, Java, Go, Rust, C/C++, HTML/CSS, JSON, YAML, SQL, shell…) and shown with syntax highlighting and line numbers, structure untouched. Read-only by default; unlock to edit. ⌘F to find.
-- **Zoom that fits your display** — a comfortable default is picked from each monitor's size and resolution (and re-picked when you move to another screen); ⌘+ / ⌘- / ⌘0 or a trackpad pinch adjust on top of it, text stays sharp.
-- **Reading zoom for Markdown and code** — in a Markdown or code tab, ⌘+ / ⌘- / ⌘0, pinching, or the magnifier buttons in the side panel resize just the document text (50–300%), leaving tabs and panel as they are. Your text size is remembered for every Markdown and code file.
-- **Quiet formatting** — bold, italic, underline, size, alignment, checklists and numbered lists (Enter continues the list, Enter on an empty item ends it) from a slim side panel.
-- **Line numbers** — optional for every tab (notes too); off by default, toggle from the panel (#) or ⌥⌘L.
-- **Copy line breaks** — optional checkbox in the panel: include real line breaks in copied text, or flatten to a single line for pasting elsewhere.
-- **Privacy** — fully offline, no telemetry, opens text, Markdown and code from Finder (*Open With*) or ⌘O. Markdown previews run with JavaScript disabled; they do load images a document links to.
+**First launch.** The builds are not signed with a paid developer certificate, so both systems warn once.
 
-Requires **macOS 13 (Ventura)** or later.
+- macOS: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+- Windows: in the blue SmartScreen box click **More info → Run anyway**.
 
----
+## The editor
 
-## Download (end users)
+- **Tabs** for several documents at once, restored the next time you open the app. Double-click a tab to rename it.
+- **Auto-save.** Closing a tab or quitting saves it: back to the file it came from, or to your Desktop as `<title>.txt` (`.rtf` if it has formatting). Existing files are never overwritten.
+- **Markdown** files open rendered; flip to the source with the pencil.
+- **Code** in 80+ languages is highlighted, with line numbers. Read-only until you unlock it.
+- **Find and replace**, zoom (including a separate reading zoom for Markdown and code), light and dark.
+- **Quiet formatting:** bold, italic, underline, size, alignment, checklists and numbered lists.
+- Optional line numbers, and an option to copy with or without line breaks.
 
-| Where | Link |
-|--------|------|
-| Latest release (DMG) | **[GitHub Releases](https://github.com/sabiqsabry/blankr/releases/latest)** |
-| Product page (installers & context) | **[sabiq.dev/products](https://sabiq.dev/products)** |
-| Source & issues | **[github.com/sabiqsabry/blankr](https://github.com/sabiqsabry/blankr)** |
+Shortcuts use ⌘ on macOS and Ctrl on Windows.
 
-Builds aren't notarized by Apple yet, so the first launch shows a **Gatekeeper** warning. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Blankr (once).
+## The panel
 
----
+An icon in the macOS menu bar or the Windows system tray opens a small panel. It stays open while you work in other windows, until you click the icon again (or press Esc). Switch it on from the editor's side panel; it can start when you sign in. Its transparency is adjustable.
 
-## Build from source (macOS)
+| Tab | What it does |
+|---|---|
+| **Quick Notes** | Notes that save as you type. |
+| **Clipboard** | Searchable history of text, images and files, with pins, limits, and excluded apps. Off until you turn it on. |
+| **Other** | **Keep Awake** stops the screen turning off and the computer sleeping on its own. **Cleaning Mode** switches the keyboard (and optionally the pointer) off for up to five minutes while you wipe them. |
 
-1. Clone this repository:
+| Default shortcut | macOS | Windows |
+|---|---|---|
+| Clipboard history | ⌃⌘V | Ctrl+Alt+V |
+| Quick notes | ⌃⌘N | Ctrl+Alt+N |
 
-   ```bash
-   git clone https://github.com/sabiqsabry/blankr.git
-   cd blankr
-   ```
+In clipboard history: arrows to move, Return to copy, ⌥Return / Alt+Enter to paste, ⌘1–9 / Ctrl+1–9 to pick, ⌥P / Alt+P to pin.
 
-2. Open `Blankr.xcodeproj` in **Xcode** and run the **Blankr** scheme, or from Terminal:
+**Cleaning Mode ends** when you hold both ⌘ keys (macOS) or both Shift keys (Windows) for three seconds, when its time runs out, or when the screen locks or sleeps.
 
-   ```bash
-   xcodebuild -scheme Blankr -configuration Release -destination 'platform=macOS' build
-   ```
+## Privacy
 
-3. The built app is under Xcode’s Derived Data output, or use the helper script to produce a **DMG** locally:
+Everything stays on your computer. Blankr. makes no network connections of its own; a Markdown preview may load images the document links to. Clipboard history skips copies that apps mark as private, password managers, and text that looks like a password or access key. That last check is a safety net and cannot catch everything. History is stored unencrypted in your user folder, readable only by your account.
 
-   ```bash
-   ./scripts/build-release-dmg.sh
-   ```
+| Data | macOS | Windows |
+|---|---|---|
+| Tabs, preferences, panel notes and history | `~/Library/Application Support/Blankr` (editor preferences in `defaults`, domain `com.blankr.app`) | `%APPDATA%\Blankr` |
 
-   Output: `dist/Blankr-<version>-macOS.dmg` (drag **Blankr.** into **Applications** in the disk image).
+## Permissions and limits
 
----
+| Feature | macOS | Windows |
+|---|---|---|
+| Paste straight from history | Needs **Accessibility** permission | Not into apps run as administrator |
+| Clipboard history | macOS may ask to allow reading the clipboard | No permission needed |
+| Cleaning Mode | Needs **Accessibility** permission. Cannot block the power / Touch ID button; some trackpad gestures may still work; no way to switch off a Touch Bar | Cannot block Ctrl+Alt+Del, Win+L, the power button or keys handled by the keyboard itself |
+| Keep Awake | Closing the lid or choosing Sleep still sleeps | The same; on some laptops running on battery, Windows ends the request about five minutes after its sleep timeout |
 
-## Publishing a release (maintainers)
+Because builds are signed ad hoc, macOS may ask for Accessibility permission again after an update.
 
-1. Run `./scripts/build-release-dmg.sh` — output is `dist/Blankr-<version>-macOS.dmg`.
-2. Attach that DMG to a new **[GitHub Release](https://github.com/sabiqsabry/blankr/releases)**.
-3. The `Stable DMG name` workflow then adds a copy named `Blankr-macOS.dmg`, so `releases/latest/download/Blankr-macOS.dmg` (the link on **[sabiq.dev/products](https://sabiq.dev/products)**) always serves the newest build. Nothing to update on the site.
+## Build
 
----
+You need [Rust](https://rustup.rs) 1.90 or later.
 
-## Windows
+```bash
+# macOS (needs Xcode's command line tools and actool)
+scripts/build-macos.sh --universal --dmg      # dist/Blankr-<version>-macOS.dmg
+```
 
-The **`BlankrWindows/`** solution is a starter for the WinUI port. This repo is the shared starting point: pull on your PC and evolve the UI and persistence there while keeping product behavior aligned with the macOS version.
+```powershell
+# Windows (needs the Visual Studio C++ build tools and NSIS)
+pwsh scripts/build-windows.ps1                # dist\Blankr-<version>-Windows-Setup.exe
+```
 
----
+Checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`.
 
-## Project layout
+See [how the code is organised](docs/architecture.md), [what is tested](docs/parity.md) and [how to release](docs/releasing.md).
 
-| Path | Purpose |
-|------|---------|
-| `Blankr/` | Swift sources (SwiftUI + AppKit editor) |
-| `Blankr/Viewer/` | Markdown rendering, language detection, syntax highlighting |
-| `Blankr/Resources/ThirdParty/` | Bundled [highlight.js](https://highlightjs.org) 11.9.0 (BSD-3) and [marked](https://marked.js.org) 12.0.2 (MIT), with licenses |
-| `Blankr.xcodeproj/` | Xcode project |
-| `BlankrWindows/` | WinUI starter for the Windows port |
-| `scripts/build-release-dmg.sh` | Optional release packaging |
+## Older code
 
----
+`Blankr/`, `Blankr.xcodeproj/`, `BlankrWindows/`, `project.yml`, `scripts/build-release-dmg.sh` and `.github/workflows/stable-dmg.yml` belong to the earlier Swift app and are kept only until the Rust version is confirmed. Nothing above uses them.
 
-## License & credits
+## License and credits
 
-**Blankr.** — [Sabiq Sabry](https://sabiq.dev) / novusian.
-
-If you like the app, sharing **[sabiq.dev/products](https://sabiq.dev/products)** helps others find it.
+**Blankr.** by [Sabiq Sabry](https://sabiq.dev) / novusian. Open-source libraries it includes are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
