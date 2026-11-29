@@ -41,7 +41,12 @@ pub fn on_display_options_changed(handler: impl Fn() + 'static) {
     std::mem::forget(token);
 }
 
+/// Liquid Glass arrived in macOS 26. Check this before naming its class at all.
 fn has_liquid_glass() -> bool {
+    // So the older look can be tried on a newer Mac.
+    if cfg!(feature = "test-hooks") && std::env::var_os("BLANKR_TEST_OLD_GLASS").is_some() {
+        return false;
+    }
     AnyClass::get(c"NSGlassEffectView").is_some()
 }
 
@@ -58,7 +63,8 @@ fn behind_window(corner_radius: f64) -> Retained<NSView> {
         Retained::into_super(view)
     } else {
         let view = NSVisualEffectView::new(mtm());
-        view.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+        // The most see-through of the materials that follow light and dark.
+        view.setMaterial(NSVisualEffectMaterial::Popover);
         view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         // Blurred also while another app is active.
         view.setState(NSVisualEffectState::Active);
@@ -86,7 +92,7 @@ pub fn bubble(content: &NSView) -> Retained<NSView> {
 
 /// Rounds a [`bubble`]'s ends.
 pub fn round_bubble(view: &NSView, radius: f64) {
-    if let Some(glass) = view.downcast_ref::<NSGlassEffectView>() {
+    if let Some(glass) = has_liquid_glass().then(|| view.downcast_ref::<NSGlassEffectView>()).flatten() {
         glass.setCornerRadius(radius);
     } else {
         view.setWantsLayer(true);

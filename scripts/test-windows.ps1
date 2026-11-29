@@ -152,6 +152,26 @@ function Pixel([IntPtr] $window, [int] $x, [int] $y) {
     "$($color.R),$($color.G),$($color.B)"
 }
 
+# How many sampled points inside a window's writing area differ from the area's first
+# one, as seen on screen (a web view does not draw into PrintWindow): 0 means blank.
+function Drawn([IntPtr] $window) {
+    $rect = [Native+Rect]::new()
+    [Native]::GetWindowRect($window, [ref] $rect) | Out-Null
+    $width = $rect.Right - $rect.Left - 100; $height = $rect.Bottom - $rect.Top - 160
+    $picture = [System.Drawing.Bitmap]::new($width, $height)
+    $graphics = [System.Drawing.Graphics]::FromImage($picture)
+    $graphics.CopyFromScreen($rect.Left + 20, $rect.Top + 100, 0, 0, $picture.Size)
+    $first = $picture.GetPixel(0, 0).ToArgb()
+    $count = 0
+    for ($y = 0; $y -lt $height; $y += 3) {
+        for ($x = 0; $x -lt $width; $x += 3) {
+            if ($picture.GetPixel($x, $y).ToArgb() -ne $first) { $count++ }
+        }
+    }
+    $graphics.Dispose(); $picture.Dispose()
+    $count
+}
+
 $personalize = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 function Personal([string] $name) {
     (Get-ItemProperty $personalize -Name $name -ErrorAction SilentlyContinue).$name
@@ -322,15 +342,32 @@ try {
     "Plain note.`n- [ ] something to do" | Set-Content $plain
     $editor = Start-Program "Blankr.exe" @("`"$python`"", "`"$markdown`"") "editor"
     Check (Wait-For { $editor.Refresh(); $editor.MainWindowHandle -ne [IntPtr]::Zero }) "the editor opens"
-    Start-Sleep -Seconds 6
+    $editor.Refresh()
+    $main = $editor.MainWindowHandle
+    $waited = [System.Diagnostics.Stopwatch]::StartNew()
+    $rendered = Wait-For { (Drawn $main) -gt 50 } 40
+    Check $rendered "the Markdown preview is drawn over glass"
+    $measurements.Add("Markdown preview drawn after $([int]$waited.Elapsed.TotalMilliseconds) ms")
     Screenshot "editor-markdown"
+    if (-not $rendered) {
+        # Tells a slow or broken web view apart from one that glass hides.
+        $settings = Settings
+        $settings.glassTransparency = 0
+        $settings | ConvertTo-Json | Set-Content (Join-Path $data "settings.json")
+        [Native]::Send("com.blankr.app.test.editor", "appearanceChanged`00") | Out-Null
+        Start-Sleep -Seconds 3
+        Write-Host "  note  solid window: $(Drawn $main) points drawn"
+        Write-Host "  note  web view processes: $(@(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count)"
+        Screenshot "editor-markdown-solid"
+        $settings.glassTransparency = 60
+        $settings | ConvertTo-Json | Set-Content (Join-Path $data "settings.json")
+        [Native]::Send("com.blankr.app.test.editor", "appearanceChanged`00") | Out-Null
+    }
     $second = Start-Program "Blankr.exe" @("`"$plain`"") "editor-second"
     Check ($second.WaitForExit(10000)) "a second copy hands its file over and leaves"
     Start-Sleep -Seconds 2
     Screenshot "editor-note-dark-glass"
     $measurements.Add("Editor with three tabs: $(Memory $editor)")
-    $editor.Refresh()
-    $main = $editor.MainWindowHandle
     Set-Personal "AppsUseLightTheme" 1
     Screenshot "editor-note-light-glass"
     # The panel has quit, so the test writes the setting the slider would.

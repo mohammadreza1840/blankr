@@ -217,6 +217,11 @@ fn observe_system(delegate: &Delegate) {
     });
     #[cfg(feature = "test-hooks")]
     blankr_ui::mac::observe("testAppearance", |value| blankr_ui::mac::force_appearance(value == "dark"));
+    #[cfg(feature = "test-hooks")]
+    blankr_ui::mac::observe("testZoom", |value| {
+        let zoom_in = value != "out";
+        with(|app| app.zoom_step(zoom_in));
+    });
 }
 
 /// Which zoom a key press means: ⌘ with = or +, - or _, or 0, on either keyboard.
