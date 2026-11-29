@@ -23,8 +23,8 @@ use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::{
     Align, CODE_FACE, Debounce, MenuItem, NOTE_FACE, Prefs, WindowSpec, after, alert, choose_files, client_size,
     create_window as new_window, data_directory, destroy, dpi_scale, focus, focused, modifiers, move_window,
-    popup_menu, post, quit_loop, redraw_all, set_clipboard_text, set_dark_mode, show, style_title_bar,
-    surface_message, themed, work_area,
+    popup_menu, post, quit_loop, redraw_all, set_clipboard_text, set_dark_mode, show, style_title_bar, surface_message,
+    themed, work_area,
 };
 use blankr_ui::{keys, messages};
 
@@ -176,7 +176,9 @@ impl App {
         }
         blankr_ui::win::subclass(
             text,
-            Box::new(|_, message, wparam, lparam| super::with(|app| app.text_message(message, wparam, lparam)).flatten()),
+            Box::new(|_, message, wparam, lparam| {
+                super::with(|app| app.text_message(message, wparam, lparam)).flatten()
+            }),
         );
         self.show_tab();
         // SAFETY: showing this program's window.
@@ -238,8 +240,7 @@ impl App {
             let area = placement.rcNormalPosition;
             // A window closed while minimized comes back as it was before.
             let maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
-                || placement.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0
-                    && placement.showCmd == SW_SHOWMINIMIZED.0 as u32;
+                || placement.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0 && placement.showCmd == SW_SHOWMINIMIZED.0 as u32;
             let value = format!("{},{},{},{},{}", area.left, area.top, area.right, area.bottom, u8::from(maximized));
             self.prefs.set_string(WINDOW_FRAME, &value);
         }
@@ -1010,8 +1011,7 @@ impl App {
                 !self.text.is_empty()
             }
             Tool::Checklist => {
-                let previous =
-                    (start > 0).then(|| self.text.text_range(start - 1, 1).chars().next()).flatten();
+                let previous = (start > 0).then(|| self.text.text_range(start - 1, 1).chars().next()).flatten();
                 self.text.apply(&editing::insert_checklist(previous, start, length));
                 true
             }

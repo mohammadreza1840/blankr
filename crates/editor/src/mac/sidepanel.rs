@@ -230,7 +230,11 @@ impl SidePanel {
                 LineNumbers => (
                     "number",
                     model.line_numbers,
-                    if model.line_numbers { "Hide line numbers (\u{2325}\u{2318}L)" } else { "Show line numbers (\u{2325}\u{2318}L)" },
+                    if model.line_numbers {
+                        "Hide line numbers (\u{2325}\u{2318}L)"
+                    } else {
+                        "Show line numbers (\u{2325}\u{2318}L)"
+                    },
                 ),
                 Preview => ("eye", !model.editing, "Preview"),
                 Source => ("pencil", model.editing, "Edit Markdown source"),
@@ -250,7 +254,8 @@ impl SidePanel {
                 let percent = Zoom::percent(model.reading);
                 // SAFETY: AppKit's weight constant.
                 let digits = unsafe { NSFont::monospacedSystemFontOfSize_weight(9.5 * scale, NSFontWeightRegular) };
-                let color = if model.reading == 1.0 { NSColor::tertiaryLabelColor() } else { NSColor::secondaryLabelColor() };
+                let color =
+                    if model.reading == 1.0 { NSColor::tertiaryLabelColor() } else { NSColor::secondaryLabelColor() };
                 button.set_text(&format!("{percent}%"), &digits, &color);
                 button.set_help("Text size \u{2014} click for actual size (\u{2318}0)");
                 return;

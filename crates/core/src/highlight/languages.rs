@@ -14,7 +14,8 @@ const ML_BLOCK: &[(&str, &str)] = &[("(*", "*)")];
 const JS_KEYWORDS: &str = "as async await break case catch class const continue debugger default delete do else enum export extends finally for from function get global console if implements import in instanceof interface let new of package private protected public return set static super switch this throw try typeof var void while with yield";
 const JS_BUILTINS: &str = "window document module require globalThis setTimeout setInterval clearTimeout clearInterval parseInt parseFloat isNaN encodeURIComponent decodeURIComponent exports arguments";
 
-const SHELL_KEYWORDS: &str = "if then else elif fi for while until do done in case esac function select time return break continue";
+const SHELL_KEYWORDS: &str =
+    "if then else elif fi for while until do done in case esac function select time return break continue";
 const SHELL_BUILTINS: &str = "alias bg bind builtin caller cd command compgen complete declare dirs disown echo enable eval exec exit export fc fg getopts hash help history jobs kill let local logout mapfile popd printf pushd pwd read readarray readonly set shift shopt source suspend test times trap type typeset ulimit umask unalias unset wait basename cat chmod chown cp curl cut date dirname grep head ln ls mkdir mktemp mv rm rmdir sed sleep sort tail tar touch tr uniq wc awk find xargs";
 
 const C_KEYWORDS: &str = "auto break case const continue default do else enum extern for goto if inline register restrict return sizeof static struct switch typedef union volatile while _Alignas _Alignof _Atomic _Generic _Noreturn _Static_assert _Thread_local";
@@ -140,7 +141,14 @@ static LANGUAGES: &[Lang] = &[
         builtins: "bool byte char decimal double dynamic float int long nint nuint object sbyte short string uint ulong ushort",
         type_intro: "class struct interface enum record",
         func_intro: "namespace",
-        quotes: &[raw("\"\"\"", "\"\"\""), raw("@\"", "\""), raw("$@\"", "\""), q("$\"", "\""), q("\"", "\""), q("'", "'")],
+        quotes: &[
+            raw("\"\"\"", "\"\"\""),
+            raw("@\"", "\""),
+            raw("$@\"", "\""),
+            q("$\"", "\""),
+            q("\"", "\""),
+            q("'", "'"),
+        ],
         flags: DEFINITIONS | PREPROCESSOR,
         ..BASE
     },

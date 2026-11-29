@@ -470,7 +470,11 @@ fn scan_at(lang: &Lang, s: &str, base: usize, out: &mut Spans, depth: u8) {
             // The directive is meta; a quoted or <…> include path after it is a string.
             let end = line_end(b, i);
             let mut stop = i + 1;
-            while stop < end && !matches!(b[stop], b'"' | b'<') && !b[stop..].starts_with(b"//") && !b[stop..].starts_with(b"/*") {
+            while stop < end
+                && !matches!(b[stop], b'"' | b'<')
+                && !b[stop..].starts_with(b"//")
+                && !b[stop..].starts_with(b"/*")
+            {
                 stop += 1;
             }
             let include = s[i..stop].trim_start_matches('#').trim_start().starts_with("include")
@@ -516,7 +520,25 @@ fn scan_at(lang: &Lang, s: &str, base: usize, out: &mut Spans, depth: u8) {
         }
         if has(REGEX)
             && c == b'/'
-            && matches!(prev, 0 | b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?' | b'{' | b'}' | b';' | b'+' | b'>' | b'~' | b'K')
+            && matches!(
+                prev,
+                0 | b'('
+                    | b','
+                    | b'='
+                    | b':'
+                    | b'['
+                    | b'!'
+                    | b'&'
+                    | b'|'
+                    | b'?'
+                    | b'{'
+                    | b'}'
+                    | b';'
+                    | b'+'
+                    | b'>'
+                    | b'~'
+                    | b'K'
+            )
             && let Some(j) = regex_end(b, i)
         {
             out.push(base + i, base + j, Role::Regexp);
@@ -529,7 +551,9 @@ fn scan_at(lang: &Lang, s: &str, base: usize, out: &mut Spans, depth: u8) {
             match b.get(j) {
                 Some(b'{') => j = b[j..].iter().position(|&c| c == b'}' || c == b'\n').map_or(b.len(), |p| j + p + 1),
                 Some(&d) if is_ident(d) => {
-                    while j < b.len() && (is_ident(b[j]) || (b[j] == b':' && b.get(j + 1).is_some_and(|&c| is_ident(c)))) {
+                    while j < b.len()
+                        && (is_ident(b[j]) || (b[j] == b':' && b.get(j + 1).is_some_and(|&c| is_ident(c))))
+                    {
                         j += 1;
                     }
                 }
@@ -543,7 +567,10 @@ fn scan_at(lang: &Lang, s: &str, base: usize, out: &mut Spans, depth: u8) {
                 continue;
             }
         }
-        if has(AT_META) && c == b'@' && b.get(i + 1).is_some_and(|&c| is_ident_start(c) || (c == b'@' && has(AT_VARIABLE))) {
+        if has(AT_META)
+            && c == b'@'
+            && b.get(i + 1).is_some_and(|&c| is_ident_start(c) || (c == b'@' && has(AT_VARIABLE)))
+        {
             let mut j = i + 1;
             while has(AT_VARIABLE) && b.get(j) == Some(&b'@') {
                 j += 1;
@@ -590,8 +617,7 @@ fn scan_at(lang: &Lang, s: &str, base: usize, out: &mut Spans, depth: u8) {
         if is_ident_start(c) {
             let mut j = i + 1;
             while j < b.len()
-                && (is_ident(b[j])
-                    || (has(DASH_IDENT) && b[j] == b'-' && b.get(j + 1).is_some_and(|&c| is_ident(c))))
+                && (is_ident(b[j]) || (has(DASH_IDENT) && b[j] == b'-' && b.get(j + 1).is_some_and(|&c| is_ident(c))))
             {
                 j += 1;
             }
@@ -614,7 +640,8 @@ fn scan_at(lang: &Lang, s: &str, base: usize, out: &mut Spans, depth: u8) {
             while k < b.len() && matches!(b[k], b' ' | b'\t') {
                 k += 1;
             }
-            let called = b.get(k) == Some(&b'(') || (b.get(j) == Some(&b'!') && matches!(b.get(j + 1), Some(b'(' | b'[' | b'{')));
+            let called = b.get(k) == Some(&b'(')
+                || (b.get(j) == Some(&b'!') && matches!(b.get(j + 1), Some(b'(' | b'[' | b'{')));
             let class = if member { None } else { words.get(word) };
             let mut next_pending = None;
             let first_upper = word.starts_with(|c: char| c.is_ascii_uppercase());

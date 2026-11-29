@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use blankr_ui::win::richedit::RichEdit;
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM};
 use blankr_ui::win::windows::Win32::UI::Controls::Dialogs::{
-    FINDREPLACE_FLAGS, FINDREPLACEW, FR_DIALOGTERM, FR_DOWN, FR_FINDNEXT, FR_MATCHCASE, FR_REPLACE, FR_REPLACEALL, FR_WHOLEWORD,
-    FindTextW, ReplaceTextW,
+    FINDREPLACE_FLAGS, FINDREPLACEW, FR_DIALOGTERM, FR_DOWN, FR_FINDNEXT, FR_MATCHCASE, FR_REPLACE, FR_REPLACEALL,
+    FR_WHOLEWORD, FindTextW, ReplaceTextW,
 };
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
 use blankr_ui::win::windows::core::{PWSTR, w};

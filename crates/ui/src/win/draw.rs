@@ -15,8 +15,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
-    IDWriteTextFormat,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -192,7 +191,14 @@ impl Image {
             let frame = decoder.GetFrame(0).ok()?;
             let converter = factory.CreateFormatConverter().ok()?;
             converter
-                .Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)
+                .Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeMedianCut,
+                )
                 .ok()?;
             let copy = factory
                 .CreateBitmapFromSource(&converter, windows::Win32::Graphics::Imaging::WICBitmapCacheOnLoad)
@@ -301,7 +307,8 @@ impl Canvas {
                 draw(&canvas);
                 let _ = target.EndDraw(None, None);
                 for (icon, r) in canvas.icons.take() {
-                    let _ = DrawIconEx(memory, r.left, r.top, icon, r.right - r.left, r.bottom - r.top, 0, None, DI_NORMAL);
+                    let _ =
+                        DrawIconEx(memory, r.left, r.top, icon, r.right - r.left, r.bottom - r.top, 0, None, DI_NORMAL);
                 }
                 let _ = BitBlt(dc, bounds.left, bounds.top, width, height, Some(memory), 0, 0, SRCCOPY);
             }
@@ -366,7 +373,8 @@ impl Canvas {
             });
             let _ = format.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
             if !wrap {
-                let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
+                let trimming =
+                    DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
                 if let Ok(sign) = self.write.CreateEllipsisTrimmingSign(&format) {
                     let _ = format.SetTrimming(&trimming, &sign);
                 }
@@ -402,12 +410,8 @@ impl Canvas {
         let (iw, ih) = (f64::from(image.width) * scale, f64::from(image.height) * scale);
         let left = f64::from(r.left) + (w - iw) / 2.0;
         let top = f64::from(r.top) + (h - ih) / 2.0;
-        let to = D2D_RECT_F {
-            left: left as f32,
-            top: top as f32,
-            right: (left + iw) as f32,
-            bottom: (top + ih) as f32,
-        };
+        let to =
+            D2D_RECT_F { left: left as f32, top: top as f32, right: (left + iw) as f32, bottom: (top + ih) as f32 };
         // SAFETY: drawing between BeginDraw and EndDraw.
         unsafe {
             if let Ok(bitmap) = self.target.CreateBitmapFromWicBitmap(&image.source, None) {

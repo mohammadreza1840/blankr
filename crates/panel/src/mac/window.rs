@@ -8,10 +8,9 @@ use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEventModifierFlags, NSFontWeightRegular,
-    NSMenu, NSMenuItem, NSPanel, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-    NSVisualEffectView,
-    NSScreen, NSSegmentSwitchTracking, NSSegmentedControl, NSView, NSWindow, NSWindowAnimationBehavior,
-    NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSMenu, NSMenuItem, NSPanel, NSScreen, NSSegmentSwitchTracking, NSSegmentedControl, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 
@@ -61,9 +60,8 @@ fn index(page: Page) -> usize {
 impl PanelWindow {
     pub fn new(delegate: &Delegate, pages: [&NSView; 4]) -> PanelWindow {
         let frame = rect(0.0, 0.0, WIDTH, HEIGHT);
-        let style = NSWindowStyleMask::Titled
-            | NSWindowStyleMask::FullSizeContentView
-            | NSWindowStyleMask::NonactivatingPanel;
+        let style =
+            NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView | NSWindowStyleMask::NonactivatingPanel;
         // SAFETY: NSPanel's designated initializer.
         let panel: Retained<Panel> = unsafe {
             msg_send![
@@ -135,7 +133,12 @@ impl PanelWindow {
         header.addSubview(&gear);
         header.setFrame(rect(0.0, 0.0, WIDTH, HEADER));
         let size = tabs.fittingSize();
-        tabs.setFrame(rect(((WIDTH - size.width) / 2.0).round(), ((HEADER - size.height) / 2.0).round(), size.width, size.height));
+        tabs.setFrame(rect(
+            ((WIDTH - size.width) / 2.0).round(),
+            ((HEADER - size.height) / 2.0).round(),
+            size.width,
+            size.height,
+        ));
         gear.setFrame(rect(WIDTH - 36.0, 9.0, 26.0, 26.0));
         root.addSubview(&header);
 

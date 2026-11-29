@@ -13,8 +13,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_INSERT, VK_OEM_PLUS};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCWSTR, PWSTR, w};
 
-use super::window::{self, colorref, create_control, modifiers, send, send_ref, subclass};
 use super::wide;
+use super::window::{self, colorref, create_control, modifiers, send, send_ref, subclass};
 
 // Messages shared with the plain edit control.
 const EM_LINEINDEX: u32 = 0x00BB;
@@ -273,11 +273,8 @@ impl RichEdit {
 
     pub fn rtf(&self) -> Option<Vec<u8>> {
         let mut out = Vec::new();
-        let mut stream = EDITSTREAM {
-            dwCookie: std::ptr::from_mut(&mut out) as usize,
-            dwError: 0,
-            pfnCallback: Some(write_chunk),
-        };
+        let mut stream =
+            EDITSTREAM { dwCookie: std::ptr::from_mut(&mut out) as usize, dwError: 0, pfnCallback: Some(write_chunk) };
         send_ref(self.hwnd, EM_STREAMOUT, SF_RTF as usize, &mut stream);
         let error = stream.dwError;
         while out.last() == Some(&0) {
@@ -496,7 +493,8 @@ impl RichEdit {
 
     /// Puts all text, and what is typed next, in one plain style.
     pub fn set_base_style(&self, face: &str, points: f64, color: Rgba) {
-        let mut format = char_format(CFM_FACE | CFM_SIZE | CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT);
+        let mut format =
+            char_format(CFM_FACE | CFM_SIZE | CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT);
         format.Base.yHeight = (points * 20.0).round() as i32;
         format.Base.crTextColor = colorref(color);
         for (slot, unit) in format.Base.szFaceName.iter_mut().zip(face.encode_utf16().take(31)) {
@@ -628,8 +626,7 @@ impl RichEdit {
     /// Space between the control's edges and the text, in pixels. Set again after resizing.
     pub fn set_padding(&self, left: i32, top: i32, right: i32, bottom: i32) {
         let (width, height) = window::client_size(self.hwnd);
-        let mut area =
-            RECT { left, top, right: (width - right).max(left + 1), bottom: (height - bottom).max(top + 1) };
+        let mut area = RECT { left, top, right: (width - right).max(left + 1), bottom: (height - bottom).max(top + 1) };
         send_ref(self.hwnd, EM_SETRECT, 0, &mut area);
     }
 

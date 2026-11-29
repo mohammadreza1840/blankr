@@ -110,7 +110,15 @@ impl Settings {
 /// Password managers are never recorded unless the user removes them from the list.
 fn default_excluded_apps() -> Vec<String> {
     let apps: &[&str] = if cfg!(windows) {
-        &["1password.exe", "bitwarden.exe", "keepass.exe", "keepassxc.exe", "dashlane.exe", "lastpass.exe", "protonpass.exe"]
+        &[
+            "1password.exe",
+            "bitwarden.exe",
+            "keepass.exe",
+            "keepassxc.exe",
+            "dashlane.exe",
+            "lastpass.exe",
+            "protonpass.exe",
+        ]
     } else {
         &[
             "com.apple.keychainaccess",

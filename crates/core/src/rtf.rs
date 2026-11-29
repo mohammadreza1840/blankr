@@ -151,7 +151,14 @@ pub fn has_formatting(rtf: &[u8], note_points: f64) -> bool {
                     "qc" | "qr" | "qj" => state.aligned = true,
                     "ql" | "pard" => state.aligned = false,
                     "plain" => {
-                        state = State { bold: false, italic: false, underline: false, strike: false, half_points: 24, ..state };
+                        state = State {
+                            bold: false,
+                            italic: false,
+                            underline: false,
+                            strike: false,
+                            half_points: 24,
+                            ..state
+                        };
                     }
                     "pict" | "object" if !state.hidden => return true,
                     "par" | "line" | "tab" | "u" if formatted(&state) => return true,

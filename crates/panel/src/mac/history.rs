@@ -9,10 +9,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSColor, NSControl, NSControlTextEditingDelegate, NSFontWeightMedium, NSFontWeightRegular,
-    NSFontWeightSemibold, NSImage, NSImageScaling, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem, NSScrollView,
-    NSSearchField, NSSearchFieldDelegate, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate, NSView, NSWorkspace,
+    NSColor, NSControl, NSControlTextEditingDelegate, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
+    NSImage, NSImageScaling, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem, NSScrollView, NSSearchField,
+    NSSearchFieldDelegate, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle,
+    NSTextAlignment, NSTextField, NSTextFieldDelegate, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSData, NSIndexSet, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSSize};
 

@@ -96,11 +96,8 @@ pub fn running(role: &str) -> bool {
 /// Sends a message to the program with that role, if it is running.
 pub fn post(role: &str, message: &str, value: &str) {
     let payload = format!("{message}\0{value}");
-    let data = COPYDATASTRUCT {
-        dwData: MARK,
-        cbData: payload.len() as u32,
-        lpData: payload.as_ptr().cast_mut().cast(),
-    };
+    let data =
+        COPYDATASTRUCT { dwData: MARK, cbData: payload.len() as u32, lpData: payload.as_ptr().cast_mut().cast() };
     for window in find(role) {
         // SAFETY: the structure and its bytes live until the call returns.
         unsafe {

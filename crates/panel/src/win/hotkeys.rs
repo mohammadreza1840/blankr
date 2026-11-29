@@ -40,12 +40,9 @@ pub fn register(window: HWND, id: i32, hotkey: &Hotkey) -> Result<(), Problem> {
         return Err(Problem::Types);
     }
     let mut modifiers = MOD_NOREPEAT;
-    for (held, flag) in [
-        (hotkey.control, MOD_CONTROL),
-        (hotkey.option, MOD_ALT),
-        (hotkey.shift, MOD_SHIFT),
-        (hotkey.command, MOD_WIN),
-    ] {
+    for (held, flag) in
+        [(hotkey.control, MOD_CONTROL), (hotkey.option, MOD_ALT), (hotkey.shift, MOD_SHIFT), (hotkey.command, MOD_WIN)]
+    {
         if held {
             modifiers |= flag;
         }
@@ -66,8 +63,20 @@ fn key_name(code: u32) -> Option<String> {
     let key = VIRTUAL_KEY(u16::try_from(code).ok()?);
     if matches!(
         key,
-        VK_SHIFT | VK_CONTROL | VK_MENU | VK_LSHIFT | VK_RSHIFT | VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU
-            | VK_LWIN | VK_RWIN | VK_CAPITAL | VK_NUMLOCK | VK_PROCESSKEY
+        VK_SHIFT
+            | VK_CONTROL
+            | VK_MENU
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_LMENU
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+            | VK_CAPITAL
+            | VK_NUMLOCK
+            | VK_PROCESSKEY
     ) {
         return None;
     }

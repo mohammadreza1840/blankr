@@ -9,12 +9,8 @@ use blankr_core::tools::{Id, Note, Tool};
 use blankr_store::privacy::TextRules;
 use blankr_store::{Clipboard, Hotkey, Notes, Settings, Tab, now};
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use blankr_ui::win::windows::Win32::System::DataExchange::{
-    AddClipboardFormatListener, RemoveClipboardFormatListener,
-};
-use blankr_ui::win::windows::Win32::System::RemoteDesktop::{
-    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
-};
+use blankr_ui::win::windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
+use blankr_ui::win::windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::{
@@ -246,12 +242,7 @@ impl App {
             observe("testKey", |value| {
                 let mut parts = value.splitn(2, ',').map(|p| p.parse::<u32>().unwrap_or(0));
                 let (key, held) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-                let held = Modifiers {
-                    control: held & 1 != 0,
-                    shift: held & 2 != 0,
-                    alt: held & 4 != 0,
-                    win: false,
-                };
+                let held = Modifiers { control: held & 1 != 0, shift: held & 2 != 0, alt: held & 4 != 0, win: false };
                 super::with(|app| app.key_pressed(key, held));
             });
             observe("testTool", |value| {

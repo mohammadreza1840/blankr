@@ -73,7 +73,11 @@ const CLEANING: Info = Info {
     controls: &[
         Control::Check {
             key: cleaning::LOCK_POINTER,
-            title: if cfg!(windows) { "Also lock the mouse, touchpad and touch screen" } else { "Also lock the trackpad and mouse" },
+            title: if cfg!(windows) {
+                "Also lock the mouse, touchpad and touch screen"
+            } else {
+                "Also lock the trackpad and mouse"
+            },
             default: false,
         },
         Control::Choice {

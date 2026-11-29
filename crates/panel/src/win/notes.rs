@@ -17,8 +17,8 @@ use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::windows::core::w;
 use blankr_ui::win::{
     Align, Button, Debounce, Font, MenuItem, NOTE_FACE, Surface, after, blend, client_size, create_control,
-    cursor_position, destroy, focus, forget, invalidate, move_window, popup_menu, send, set_colors,
-    set_window_text, show, subclass, text_width, themed, tooltip, window_text,
+    cursor_position, destroy, focus, forget, invalidate, move_window, popup_menu, send, set_colors, set_window_text,
+    show, subclass, text_width, themed, tooltip, window_text,
 };
 
 use super::page::{Label, Style, paint_label, set_font, set_text, symbol_button, text};
@@ -161,7 +161,8 @@ impl NotesView {
             }),
         );
 
-        let empty = Surface::new(view.hwnd, |canvas| canvas.fill(canvas.bounds(), themed(EDITOR_BG)), |_, _, _, _| None);
+        let empty =
+            Surface::new(view.hwnd, |canvas| canvas.fill(canvas.bounds(), themed(EDITOR_BG)), |_, _, _, _| None);
         let placeholder = text_label(empty.hwnd, "No notes yet. Press + to start one.");
 
         let footer = Surface::new(
@@ -187,22 +188,23 @@ impl NotesView {
         });
         tooltip(undo.hwnd, "Bring the deleted note back");
         show(undo.hwnd, false);
-        let checklist = symbol_button(footer.hwnd, "Checklist", "\u{E9D5}", 13.0, scale.clone(), chrome)
-            .on_click(|| {
+        let checklist =
+            symbol_button(footer.hwnd, "Checklist", "\u{E9D5}", 13.0, scale.clone(), chrome).on_click(|| {
                 super::with(|app| app.with_notes_view(|view, _| view.insert_checklist()));
             });
         tooltip(checklist.hwnd, "Checklist");
-        let delete = symbol_button(footer.hwnd, "Delete note", "\u{E74D}", 13.0, scale.clone(), chrome).on_click(|| {
-            after(0.0, || {
-                super::with(|app| {
-                    app.with_notes_view(|view, notes| {
-                        if let Some(id) = view.current.get() {
-                            view.delete(notes, id);
-                        }
-                    })
+        let delete =
+            symbol_button(footer.hwnd, "Delete note", "\u{E74D}", 13.0, scale.clone(), chrome).on_click(|| {
+                after(0.0, || {
+                    super::with(|app| {
+                        app.with_notes_view(|view, notes| {
+                            if let Some(id) = view.current.get() {
+                                view.delete(notes, id);
+                            }
+                        })
+                    });
                 });
             });
-        });
         tooltip(delete.hwnd, "Delete note");
 
         NotesView {
@@ -346,8 +348,8 @@ impl NotesView {
             }
         };
         let rename = on(NotesView::start_rename);
-        let button = button.on_click(on(NotesView::select)).on_double_click(on(NotesView::start_rename)).on_menu(
-            move |at| {
+        let button =
+            button.on_click(on(NotesView::select)).on_double_click(on(NotesView::start_rename)).on_menu(move |at| {
                 let items = [MenuItem::new(1, "Rename"), MenuItem::new(2, "Delete")];
                 let mut owner = None;
                 super::with(|app| owner = app.panel());
@@ -357,8 +359,7 @@ impl NotesView {
                     Some(2) => on(NotesView::delete)(),
                     _ => {}
                 }
-            },
-        );
+            });
         Chip { id, look, button }
     }
 

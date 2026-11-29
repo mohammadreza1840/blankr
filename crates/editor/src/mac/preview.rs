@@ -4,16 +4,14 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use block2::DynBlock;
 use blankr_core::{DocumentKind, markdown};
 use blankr_ui::mac::{Backdrop, mtm, ns};
+use block2::DynBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSColor, NSView, NSWorkspace};
-use objc2_foundation::{
-    NSBundle, NSNumber, NSObject, NSObjectNSKeyValueCoding, NSObjectProtocol, NSRect, NSURL,
-};
+use objc2_foundation::{NSBundle, NSNumber, NSObject, NSObjectNSKeyValueCoding, NSObjectProtocol, NSRect, NSURL};
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore,

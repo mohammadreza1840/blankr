@@ -14,7 +14,9 @@ pub fn sanitized_file_name(title: Option<&str>) -> Option<String> {
         cleaned = cleaned.trim_end_matches(['.', ' ']).to_owned();
         let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
         let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+            || (stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.ends_with(|c: char| c.is_ascii_digit()));
         if reserved {
             cleaned.insert(0, '_');
         }

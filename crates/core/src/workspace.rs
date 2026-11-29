@@ -6,9 +6,9 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::DocumentKind;
 use crate::naming::{sanitized_file_name, unique_path};
 use crate::session::{Session, SessionStore, TabRecord, modification_date, new_id};
-use crate::DocumentKind;
 
 /// What the workspace needs from the operating system. `Content` is a tab's text in
 /// whatever form the native text control uses, formatting included.
@@ -135,12 +135,7 @@ impl<P: Platform> Workspace<P> {
         if tabs.is_empty() {
             tabs.push(Tab::new(platform.empty(), DocumentKind::Note));
         }
-        let selected = tabs
-            .iter()
-            .find(|t| Some(&t.id) == wanted.as_ref())
-            .unwrap_or(&tabs[0])
-            .id
-            .clone();
+        let selected = tabs.iter().find(|t| Some(&t.id) == wanted.as_ref()).unwrap_or(&tabs[0]).id.clone();
         Workspace { platform, store, tabs, selected }
     }
 
@@ -338,7 +333,8 @@ impl<P: Platform> Workspace<P> {
             Some(current) => current.clone(),
             None => {
                 let Some(desktop) = platform.desktop_directory() else { return false };
-                let base = sanitized_file_name(tab.custom_title.as_deref()).unwrap_or_else(|| platform.timestamp_name());
+                let base =
+                    sanitized_file_name(tab.custom_title.as_deref()).unwrap_or_else(|| platform.timestamp_name());
                 owns = true;
                 unique_path(&desktop, &base, if formatted { "rtf" } else { "txt" }, None)
             }

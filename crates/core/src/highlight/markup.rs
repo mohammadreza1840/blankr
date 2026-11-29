@@ -210,7 +210,9 @@ pub(crate) fn css(s: &str, base: usize, out: &mut Spans) {
                 out.push(base + i, base + j, Role::Number);
                 i = j.max(i + 1);
             }
-            b'#' | b'.' if !in_value && b.get(i + 1).is_some_and(|&c| is_ident(c) && !c.is_ascii_digit() || c == b'-') => {
+            b'#' | b'.'
+                if !in_value && b.get(i + 1).is_some_and(|&c| is_ident(c) && !c.is_ascii_digit() || c == b'-') =>
+            {
                 let j = word_end(i + 1);
                 out.push(base + i, base + j, Role::Tag);
                 i = j;

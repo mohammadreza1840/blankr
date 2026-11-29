@@ -22,8 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PWSTR, w};
 
 use super::draw::Canvas;
-use super::window::{self, WindowSpec, colorref, create_control, create_window, subclass};
 use super::wide;
+use super::window::{self, WindowSpec, colorref, create_control, create_window, subclass};
 
 /// Draws a surface or a button.
 pub type Paint = Rc<dyn Fn(&Canvas, ButtonState)>;

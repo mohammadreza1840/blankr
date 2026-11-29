@@ -3,15 +3,17 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use blankr_core::theme::{ACCENT, CHROME, IDLE_TAB, Rgba, SECONDARY_TEXT, SELECTED_TAB, SEPARATOR, TERTIARY_TEXT, TEXT};
+use blankr_core::theme::{
+    ACCENT, CHROME, IDLE_TAB, Rgba, SECONDARY_TEXT, SELECTED_TAB, SEPARATOR, TERTIARY_TEXT, TEXT,
+};
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use blankr_ui::win::windows::Win32::Graphics::Gdi::{CreateFontW, DeleteObject, HFONT};
 use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::windows::core::{HSTRING, w};
 use blankr_ui::win::{
-    Align, Button, ButtonState, Canvas, Font, Surface, after, blend, create_control, destroy, focus, invalidate,
-    send, set_colors, set_window_text, show, subclass, text_width, themed, tooltip, window_text,
+    Align, Button, ButtonState, Canvas, Font, Surface, after, blend, create_control, destroy, focus, invalidate, send,
+    set_colors, set_window_text, show, subclass, text_width, themed, tooltip, window_text,
 };
 
 /// What one tab shows.

@@ -6,15 +6,17 @@ use blankr_core::VERSION;
 use blankr_core::tools::{Id, Note, Tool};
 use blankr_store::privacy::{self, TextRules};
 use blankr_store::{Clipboard, Hotkey, Notes, Settings, Tab, now};
-use blankr_ui::mac::{Prefs, after, data_directory, editor_id, mtm, ns, observe, post, rect, set_dark_mode, symbol, timer};
+use blankr_ui::mac::{
+    Prefs, after, data_directory, editor_id, mtm, ns, observe, post, rect, set_dark_mode, symbol, timer,
+};
 use blankr_ui::{PANEL_SUFFIX, keys, messages};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{Message, sel};
 use objc2_app_kit::{
-    NSBundleImageExtension,
-    NSAccessibility, NSAlert, NSApplication, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSFontWeightRegular, NSImage, NSMenu, NSMenuItem, NSRunningApplication, NSStatusBar, NSStatusItem, NSView, NSWindow,
+    NSAccessibility, NSAlert, NSApplication, NSBundleImageExtension, NSControlStateValueOn, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSFontWeightRegular, NSImage, NSMenu, NSMenuItem, NSRunningApplication,
+    NSStatusBar, NSStatusItem, NSView, NSWindow,
 };
 use objc2_foundation::{NSBundle, NSPoint, NSProcessInfo, NSSize, NSTimer};
 
@@ -307,7 +309,8 @@ impl App {
         }
         *self.rules.borrow_mut() = TextRules::new(&after_change);
         *self.settings.borrow_mut() = after_change.clone();
-        if (before.clipboard_hotkey, before.notes_hotkey) != (after_change.clipboard_hotkey.clone(), after_change.notes_hotkey.clone())
+        if (before.clipboard_hotkey, before.notes_hotkey)
+            != (after_change.clipboard_hotkey.clone(), after_change.notes_hotkey.clone())
         {
             self.register_hotkeys();
         }
@@ -720,10 +723,7 @@ impl App {
 
     /// Where the status item is on screen.
     fn status_frame(&self) -> objc2_foundation::NSRect {
-        self.status
-            .button(mtm())
-            .and_then(|b| b.window())
-            .map_or_else(|| rect(0.0, 0.0, 0.0, 0.0), |w| w.frame())
+        self.status.button(mtm()).and_then(|b| b.window()).map_or_else(|| rect(0.0, 0.0, 0.0, 0.0), |w| w.frame())
     }
 
     pub fn show_named(&self, tab: &str) {
@@ -982,4 +982,3 @@ impl App {
         true
     }
 }
-

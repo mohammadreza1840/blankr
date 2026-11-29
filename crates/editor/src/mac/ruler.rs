@@ -40,8 +40,7 @@ define_class!(
 
 impl Ruler {
     pub fn new(view: &NSTextView, scroll: &NSScrollView) -> Retained<Ruler> {
-        let this = Ruler::alloc(mtm())
-            .set_ivars(Ivars { starts: RefCell::new(Vec::new()), zoom: Cell::new(1.0) });
+        let this = Ruler::alloc(mtm()).set_ivars(Ivars { starts: RefCell::new(Vec::new()), zoom: Cell::new(1.0) });
         // SAFETY: NSRulerView's designated initializer.
         let this: Retained<Ruler> = unsafe {
             msg_send![super(this), initWithScrollView: Some(scroll), orientation: NSRulerOrientation::VerticalRuler]
@@ -107,8 +106,7 @@ impl Ruler {
     fn draw(&self) {
         let Some(view) = self.client_text_view() else { return };
         // SAFETY: the view's own layout objects.
-        let (Some(layout), Some(container)) = (unsafe { view.layoutManager() }, unsafe { view.textContainer() })
-        else {
+        let (Some(layout), Some(container)) = (unsafe { view.layoutManager() }, unsafe { view.textContainer() }) else {
             return;
         };
         let style = self.text_attributes();

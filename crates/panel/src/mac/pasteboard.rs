@@ -120,7 +120,14 @@ impl Monitor {
                 return None;
             }
         }
-        let clip = |kind, contents, text, thumb| Clip { kind, contents, text, app_id: app_id.clone(), app_name: app_name.clone(), thumb };
+        let clip = |kind, contents, text, thumb| Clip {
+            kind,
+            contents,
+            text,
+            app_id: app_id.clone(),
+            app_name: app_name.clone(),
+            thumb,
+        };
 
         if has(FILE) {
             return self.files().map(|(contents, text)| clip(Kind::Files, contents, text, None));

@@ -62,7 +62,9 @@ fn screen_put_away() -> bool {
         let session: &NSDictionary<NSString> = unsafe { &*std::ptr::from_ref(&*session).cast() };
         session.objectForKey(&ns("CGSSessionScreenIsLocked")).is_some()
     });
-    locked || NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns("com.apple.ScreenSaver.Engine")).count() > 0
+    locked
+        || NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns("com.apple.ScreenSaver.Engine")).count()
+            > 0
 }
 
 struct Held {

@@ -41,38 +41,112 @@ fn python_and_rust() {
     check(
         "python",
         "@dec\ndef greet(name):\n    \"\"\"Doc\n    more\"\"\"\n    return f\"hi {name}\" if None else len(name)  # c\n",
-        &[("@dec", Some(Meta)), ("greet", Some(Function)), ("more", Some(String)), ("f\"hi", Some(String)), ("None", Some(Number)), ("len", Some(Builtin)), ("# c", Some(Comment))],
+        &[
+            ("@dec", Some(Meta)),
+            ("greet", Some(Function)),
+            ("more", Some(String)),
+            ("f\"hi", Some(String)),
+            ("None", Some(Number)),
+            ("len", Some(Builtin)),
+            ("# c", Some(Comment)),
+        ],
     );
     check(
         "rust",
         "#[derive(Debug)]\nstruct A<'a> { x: &'a str }\nfn main() { let c = 'x'; println!(\"{c}\"); }\n/* a /* b */ c */ fn z() {}",
-        &[("#[derive", Some(Meta)), ("A<", Some(Type)), ("'a>", Some(Meta)), ("str }", Some(Type)), ("main", Some(Function)), ("'x'", Some(String)), ("println", Some(Builtin)), ("c */", Some(Comment)), ("z()", Some(Function))],
+        &[
+            ("#[derive", Some(Meta)),
+            ("A<", Some(Type)),
+            ("'a>", Some(Meta)),
+            ("str }", Some(Type)),
+            ("main", Some(Function)),
+            ("'x'", Some(String)),
+            ("println", Some(Builtin)),
+            ("c */", Some(Comment)),
+            ("z()", Some(Function)),
+        ],
     );
 }
 
 #[test]
 fn c_preprocessor_and_shell() {
     use Role::*;
-    check("cpp", "#include <vector>\n#define N 4 // n\nint x = N;", &[("#include", Some(Meta)), ("<vector>", Some(String)), ("#define", Some(Meta)), ("// n", Some(Comment)), ("int", Some(Type))]);
+    check(
+        "cpp",
+        "#include <vector>\n#define N 4 // n\nint x = N;",
+        &[
+            ("#include", Some(Meta)),
+            ("<vector>", Some(String)),
+            ("#define", Some(Meta)),
+            ("// n", Some(Comment)),
+            ("int", Some(Type)),
+        ],
+    );
     check(
         "bash",
         "echo \"$HOME\" ${X} # c\nif [ -f a#b ]; then ubuntu-latest; fi\n",
-        &[("echo", Some(Builtin)), ("\"$HOME", Some(String)), ("${X}", Some(Variable)), ("# c", Some(Comment)), ("a#b", None), ("fi", Some(Keyword)), ("-latest", None)],
+        &[
+            ("echo", Some(Builtin)),
+            ("\"$HOME", Some(String)),
+            ("${X}", Some(Variable)),
+            ("# c", Some(Comment)),
+            ("a#b", None),
+            ("fi", Some(Keyword)),
+            ("-latest", None),
+        ],
     );
 }
 
 #[test]
 fn data_formats() {
     use Role::*;
-    check("json", "{\"k\": \"v\", \"n\": -1.5e3, \"b\": true}", &[("\"k\"", Some(Attribute)), ("\"v\"", Some(String)), ("-1.5e3", Some(Number)), ("true", Some(Number)), ("{", Some(Bracket))]);
+    check(
+        "json",
+        "{\"k\": \"v\", \"n\": -1.5e3, \"b\": true}",
+        &[
+            ("\"k\"", Some(Attribute)),
+            ("\"v\"", Some(String)),
+            ("-1.5e3", Some(Number)),
+            ("true", Some(Number)),
+            ("{", Some(Bracket)),
+        ],
+    );
     check(
         "yaml",
         "# c\nname: Blankr\nlist:\n  - 42\n  - \"x\" # t\nrun: |\n  echo hi\nafter: yes\n",
-        &[("# c", Some(Comment)), ("name:", Some(Attribute)), ("Blankr", Some(String)), ("- 42", Some(Keyword)), ("42", Some(Number)), ("# t", Some(Comment)), ("echo hi", Some(String)), ("after", Some(Attribute))],
+        &[
+            ("# c", Some(Comment)),
+            ("name:", Some(Attribute)),
+            ("Blankr", Some(String)),
+            ("- 42", Some(Keyword)),
+            ("42", Some(Number)),
+            ("# t", Some(Comment)),
+            ("echo hi", Some(String)),
+            ("after", Some(Attribute)),
+        ],
     );
-    check("ini", "[package]\nname = \"x\" # c\nn = 3\narr = [\n  \"a\",\n]\n", &[("[package]", Some(Heading)), ("name", Some(Attribute)), ("\"x\"", Some(String)), ("# c", Some(Comment)), ("3", Some(Number)), ("\"a\"", Some(String))]);
-    check("diff", "@@ -1 +1 @@\n-old\n+new\n", &[("@@", Some(Meta)), ("-old", Some(Deletion)), ("+new", Some(Addition))]);
-    check("properties", "# c\na.b=value\n", &[("# c", Some(Comment)), ("a.b", Some(Attribute)), ("value", Some(String))]);
+    check(
+        "ini",
+        "[package]\nname = \"x\" # c\nn = 3\narr = [\n  \"a\",\n]\n",
+        &[
+            ("[package]", Some(Heading)),
+            ("name", Some(Attribute)),
+            ("\"x\"", Some(String)),
+            ("# c", Some(Comment)),
+            ("3", Some(Number)),
+            ("\"a\"", Some(String)),
+        ],
+    );
+    check(
+        "diff",
+        "@@ -1 +1 @@\n-old\n+new\n",
+        &[("@@", Some(Meta)), ("-old", Some(Deletion)), ("+new", Some(Addition))],
+    );
+    check(
+        "properties",
+        "# c\na.b=value\n",
+        &[("# c", Some(Comment)), ("a.b", Some(Attribute)), ("value", Some(String))],
+    );
 }
 
 #[test]
@@ -81,12 +155,35 @@ fn markup_and_css() {
     check(
         "xml",
         "<!DOCTYPE html><!-- c --><a href=\"x\" disabled>&amp; hi</a><script>const a = 1;</script><style>p { color: #fff; }</style>",
-        &[("<!DOCTYPE", Some(Meta)), ("<!--", Some(Comment)), ("a href", Some(Tag)), ("href", Some(Attribute)), ("\"x\"", Some(String)), ("disabled", Some(Attribute)), ("&amp;", Some(Number)), ("hi", None), ("const", Some(Keyword)), ("color", Some(Attribute)), ("#fff", Some(Number))],
+        &[
+            ("<!DOCTYPE", Some(Meta)),
+            ("<!--", Some(Comment)),
+            ("a href", Some(Tag)),
+            ("href", Some(Attribute)),
+            ("\"x\"", Some(String)),
+            ("disabled", Some(Attribute)),
+            ("&amp;", Some(Number)),
+            ("hi", None),
+            ("const", Some(Keyword)),
+            ("color", Some(Attribute)),
+            ("#fff", Some(Number)),
+        ],
     );
     check(
         "scss",
         "$c: red;\n.card:hover, #id > a { margin: 0 4px !important; // c\n  &:focus { width: calc(100% - 2em) } }\n@media screen {}",
-        &[("$c", Some(Variable)), (".card", Some(Tag)), (":hover", Some(Attribute)), ("#id", Some(Tag)), ("margin", Some(Attribute)), ("4px", Some(Number)), ("!important", Some(Meta)), ("// c", Some(Comment)), ("calc", Some(Builtin)), ("@media", Some(Keyword))],
+        &[
+            ("$c", Some(Variable)),
+            (".card", Some(Tag)),
+            (":hover", Some(Attribute)),
+            ("#id", Some(Tag)),
+            ("margin", Some(Attribute)),
+            ("4px", Some(Number)),
+            ("!important", Some(Meta)),
+            ("// c", Some(Comment)),
+            ("calc", Some(Builtin)),
+            ("@media", Some(Keyword)),
+        ],
     );
 }
 
@@ -96,7 +193,18 @@ fn markdown_source() {
     check(
         "markdown",
         "# Title\n**bold** and *it* `code` [text](http://x)\n> q\n- item\n```\nfenced\n```\nsnake_case_word\n",
-        &[("# Title", Some(Heading)), ("**bold", Some(Strong)), ("*it*", Some(Emphasis)), ("`code`", Some(String)), ("text](", Some(String)), ("http", Some(Link)), ("> q", Some(Comment)), ("- item", Some(Keyword)), ("fenced", Some(String)), ("_case", None)],
+        &[
+            ("# Title", Some(Heading)),
+            ("**bold", Some(Strong)),
+            ("*it*", Some(Emphasis)),
+            ("`code`", Some(String)),
+            ("text](", Some(String)),
+            ("http", Some(Link)),
+            ("> q", Some(Comment)),
+            ("- item", Some(Keyword)),
+            ("fenced", Some(String)),
+            ("_case", None),
+        ],
     );
 }
 
@@ -119,18 +227,140 @@ fn unknown_plain_and_huge_inputs_are_left_alone() {
 #[test]
 fn survives_garbage_in_every_language() {
     let pieces = [
-        "\"", "'", "`", "/", "*", "\\", "<", ">", "&", "#", "$", "{", "}", "[", "]", "(", ")", ":", ";", "=", "-", "+", "!", "@",
-        "%", "|", "?", ".", ",", "\n", " ", "é", "😀", "\u{2610}", "a", "R", "0", "x", "e", "_", "\"\"\"", "/*", "*/", "<!--", "-->",
-        "<script>", "<style>", "```", "#include ", "def ", "r#\"",
+        "\"",
+        "'",
+        "`",
+        "/",
+        "*",
+        "\\",
+        "<",
+        ">",
+        "&",
+        "#",
+        "$",
+        "{",
+        "}",
+        "[",
+        "]",
+        "(",
+        ")",
+        ":",
+        ";",
+        "=",
+        "-",
+        "+",
+        "!",
+        "@",
+        "%",
+        "|",
+        "?",
+        ".",
+        ",",
+        "\n",
+        " ",
+        "é",
+        "😀",
+        "\u{2610}",
+        "a",
+        "R",
+        "0",
+        "x",
+        "e",
+        "_",
+        "\"\"\"",
+        "/*",
+        "*/",
+        "<!--",
+        "-->",
+        "<script>",
+        "<style>",
+        "```",
+        "#include ",
+        "def ",
+        "r#\"",
     ];
     let languages = [
-        "javascript", "typescript", "python", "ruby", "java", "kotlin", "swift", "c", "cpp", "objectivec", "csharp", "go", "rust",
-        "php", "bash", "dockerfile", "makefile", "cmake", "sql", "graphql", "protobuf", "lua", "perl", "powershell", "dos", "r",
-        "dart", "scala", "groovy", "gradle", "haskell", "elm", "elixir", "erlang", "clojure", "lisp", "scheme", "julia", "ocaml",
-        "reasonml", "fsharp", "nim", "crystal", "d", "coffeescript", "vbnet", "delphi", "fortran", "ada", "vhdl", "verilog", "glsl",
-        "haxe", "actionscript", "x86asm", "armasm", "llvm", "wasm", "nginx", "apache", "http", "applescript", "tcl", "vim", "awk",
-        "prolog", "smalltalk", "xml", "handlebars", "twig", "django", "css", "scss", "less", "json", "yaml", "ini", "properties",
-        "markdown", "diff", "latex",
+        "javascript",
+        "typescript",
+        "python",
+        "ruby",
+        "java",
+        "kotlin",
+        "swift",
+        "c",
+        "cpp",
+        "objectivec",
+        "csharp",
+        "go",
+        "rust",
+        "php",
+        "bash",
+        "dockerfile",
+        "makefile",
+        "cmake",
+        "sql",
+        "graphql",
+        "protobuf",
+        "lua",
+        "perl",
+        "powershell",
+        "dos",
+        "r",
+        "dart",
+        "scala",
+        "groovy",
+        "gradle",
+        "haskell",
+        "elm",
+        "elixir",
+        "erlang",
+        "clojure",
+        "lisp",
+        "scheme",
+        "julia",
+        "ocaml",
+        "reasonml",
+        "fsharp",
+        "nim",
+        "crystal",
+        "d",
+        "coffeescript",
+        "vbnet",
+        "delphi",
+        "fortran",
+        "ada",
+        "vhdl",
+        "verilog",
+        "glsl",
+        "haxe",
+        "actionscript",
+        "x86asm",
+        "armasm",
+        "llvm",
+        "wasm",
+        "nginx",
+        "apache",
+        "http",
+        "applescript",
+        "tcl",
+        "vim",
+        "awk",
+        "prolog",
+        "smalltalk",
+        "xml",
+        "handlebars",
+        "twig",
+        "django",
+        "css",
+        "scss",
+        "less",
+        "json",
+        "yaml",
+        "ini",
+        "properties",
+        "markdown",
+        "diff",
+        "latex",
     ];
     // A small deterministic generator keeps failures reproducible.
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
@@ -147,7 +377,10 @@ fn survives_garbage_in_every_language() {
             assert!(supports(language), "{language}");
             let mut end = 0;
             for t in highlight(&text, language).expect(language) {
-                assert!(t.start >= end && t.len > 0 && t.start + t.len <= units, "{language}: bad span {t:?} in {text:?}");
+                assert!(
+                    t.start >= end && t.len > 0 && t.start + t.len <= units,
+                    "{language}: bad span {t:?} in {text:?}"
+                );
                 end = t.start + t.len;
             }
         }

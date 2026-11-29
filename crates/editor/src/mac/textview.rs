@@ -9,8 +9,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSEvent, NSPasteboard, NSPasteboardTypeString, NSScrollView, NSTextContainer, NSTextInputClient, NSTextView, NSView,
-    NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification,
+    NSEvent, NSPasteboard, NSPasteboardTypeString, NSScrollView, NSTextContainer, NSTextInputClient, NSTextView,
+    NSView, NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification,
 };
 use objc2_foundation::{NSNotificationCenter, NSPoint, NSRect, NSSize};
 

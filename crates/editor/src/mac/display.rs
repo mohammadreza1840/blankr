@@ -21,10 +21,8 @@ pub struct Display {
 }
 
 fn factor_for(screen: &NSScreen) -> f64 {
-    let number = screen
-        .deviceDescription()
-        .objectForKey(&ns("NSScreenNumber"))
-        .and_then(|v| v.downcast::<NSNumber>().ok());
+    let number =
+        screen.deviceDescription().objectForKey(&ns("NSScreenNumber")).and_then(|v| v.downcast::<NSNumber>().ok());
     let Some(number) = number else { return 1.0 };
     let id = number.unsignedIntValue();
     let millimeters = CGDisplayScreenSize(id);

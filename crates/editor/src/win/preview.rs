@@ -13,8 +13,7 @@ use blankr_ui::win::windows::Win32::System::Com::CoTaskMemFree;
 use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use blankr_ui::win::windows::core::{HSTRING, Interface, PWSTR};
 use blankr_ui::win::{
-    Align, Font, Surface, after, client_size, dark, dpi_scale, invalidate, shell_open, show, test_directory,
-    themed,
+    Align, Font, Surface, after, client_size, dark, dpi_scale, invalidate, shell_open, show, test_directory, themed,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -55,10 +54,7 @@ fn data_folder() -> PathBuf {
     if let Some(test) = test_directory() {
         return test.join("webview");
     }
-    std::env::var_os("LOCALAPPDATA")
-        .map_or_else(std::env::temp_dir, PathBuf::from)
-        .join("Blankr")
-        .join("WebView2")
+    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("Blankr").join("WebView2")
 }
 
 fn large_page_file() -> PathBuf {
@@ -270,60 +266,61 @@ fn create(state: Rc<State>) -> blankr_ui::win::windows::core::Result<()> {
     let generation = state.generation.get();
     state.creating.set(true);
     let arrived = state.clone();
-    let environment_ready = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
-        let state = arrived;
-        let environment = match (result, environment) {
-            (Ok(()), Some(environment)) => environment,
-            _ => {
-                give_up(&state);
-                return Ok(());
-            }
-        };
-        let owner = state.clone();
-        let ready = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
-            let state = owner;
-            state.creating.set(false);
-            let (Ok(()), Some(controller)) = (result, controller) else {
-                give_up(&state);
-                return Ok(());
-            };
-            if state.generation.get() != generation || state.wanted.borrow().is_none() {
-                // SAFETY: closing a web view nobody wants any more.
-                unsafe {
-                    let _ = controller.Close();
-                }
-                // Hidden and shown again while this one was on its way.
-                if state.wanted.borrow().is_some() && create(state.clone()).is_err() {
+    let environment_ready =
+        CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
+            let state = arrived;
+            let environment = match (result, environment) {
+                (Ok(()), Some(environment)) => environment,
+                _ => {
                     give_up(&state);
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            if configure(&state, &controller).is_err() {
+            };
+            let owner = state.clone();
+            let ready = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
+                let state = owner;
+                state.creating.set(false);
+                let (Ok(()), Some(controller)) = (result, controller) else {
+                    give_up(&state);
+                    return Ok(());
+                };
+                if state.generation.get() != generation || state.wanted.borrow().is_none() {
+                    // SAFETY: closing a web view nobody wants any more.
+                    unsafe {
+                        let _ = controller.Close();
+                    }
+                    // Hidden and shown again while this one was on its way.
+                    if state.wanted.borrow().is_some() && create(state.clone()).is_err() {
+                        give_up(&state);
+                    }
+                    return Ok(());
+                }
+                if configure(&state, &controller).is_err() {
+                    give_up(&state);
+                    return Ok(());
+                }
+                let bounds = state.bounds();
+                *state.controller.borrow_mut() = Some(controller.clone());
+                // SAFETY: calls on this thread's web view.
+                unsafe {
+                    controller.SetBounds(bounds)?;
+                    controller.SetIsVisible(true)?;
+                }
+                state.apply_theme();
+                state.apply_zoom();
+                state.load();
+                // SAFETY: moving the keyboard to the page, for scrolling and copying.
+                unsafe {
+                    let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+                Ok(())
+            }));
+            // SAFETY: the host window lives as long as the program.
+            if unsafe { environment.CreateCoreWebView2Controller(state.host(), &ready) }.is_err() {
                 give_up(&state);
-                return Ok(());
-            }
-            let bounds = state.bounds();
-            *state.controller.borrow_mut() = Some(controller.clone());
-            // SAFETY: calls on this thread's web view.
-            unsafe {
-                controller.SetBounds(bounds)?;
-                controller.SetIsVisible(true)?;
-            }
-            state.apply_theme();
-            state.apply_zoom();
-            state.load();
-            // SAFETY: moving the keyboard to the page, for scrolling and copying.
-            unsafe {
-                let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
             Ok(())
         }));
-        // SAFETY: the host window lives as long as the program.
-        if unsafe { environment.CreateCoreWebView2Controller(state.host(), &ready) }.is_err() {
-            give_up(&state);
-        }
-        Ok(())
-    }));
     let folder = HSTRING::from(data_folder().as_os_str());
     // SAFETY: standard WebView2 start-up with a private data folder.
     unsafe { CreateCoreWebView2EnvironmentWithOptions(None, &folder, None, &environment_ready) }

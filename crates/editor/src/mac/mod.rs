@@ -19,16 +19,15 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use app::App;
-use block2::RcBlock;
 use blankr_ui::messages;
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationDelegate, NSControlStateValueOff,
-    NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase, NSEventType, NSMenuItem,
-    NSMenuItemValidation, NSTextDelegate, NSTextView, NSTextViewDelegate, NSWindow, NSWindowDelegate, NSWorkspace,
-    NSWorkspaceWillPowerOffNotification,
+    NSApplication, NSApplicationDelegate, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventPhase, NSEventType, NSMenuItem, NSMenuItemValidation, NSTextDelegate, NSTextView,
+    NSTextViewDelegate, NSWindow, NSWindowDelegate, NSWorkspace, NSWorkspaceWillPowerOffNotification,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
 

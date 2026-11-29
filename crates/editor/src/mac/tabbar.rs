@@ -3,14 +3,16 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
 use blankr_ui::mac::{
-    Backdrop, Debounce, Edge, IconButton, Style, chrome, font, idle_tab, label, mtm, ns, place_text, rect, selected_tab, separator, text_width,
+    Backdrop, Debounce, Edge, IconButton, Style, chrome, font, idle_tab, label, mtm, ns, place_text, rect,
+    selected_tab, separator, text_width,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityRadioButtonRole, NSBezierPath, NSColor, NSControl, NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFontWeightMedium,
-    NSFontWeightRegular, NSFontWeightSemibold, NSScrollView, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
+    NSAccessibility, NSAccessibilityRadioButtonRole, NSBezierPath, NSColor, NSControl, NSControlTextEditingDelegate,
+    NSEvent, NSFocusRingType, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSScrollView, NSTextField,
+    NSTextFieldDelegate, NSTextView, NSView,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSRect};
 
@@ -290,12 +292,7 @@ impl TabBar {
         if let Some(chip) = chip {
             let frame = chip.frame();
             let margin = 10.0 * self.shown.borrow().1;
-            self.strip.scrollRectToVisible(rect(
-                frame.origin.x - margin,
-                0.0,
-                frame.size.width + 2.0 * margin,
-                1.0,
-            ));
+            self.strip.scrollRectToVisible(rect(frame.origin.x - margin, 0.0, frame.size.width + 2.0 * margin, 1.0));
         }
     }
 

@@ -16,8 +16,8 @@ use blankr_ui::win::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::{
     Align, Button, Font, Surface, WindowSpec, after, blend, client_size, colorref, create_window, cursor_position,
-    dpi_scale, icon_font, invalidate, move_window, redraw_all, surface_message, test_directory, text_width,
-    themed, tooltip,
+    dpi_scale, icon_font, invalidate, move_window, redraw_all, surface_message, test_directory, text_width, themed,
+    tooltip,
 };
 
 use super::app::Page;
@@ -247,7 +247,8 @@ impl PanelWindow {
         let width = px(WIDTH);
         let height = px(HEIGHT).min(area.bottom - area.top - 2 * margin);
         let rightmost = area.right - width - margin;
-        let x = anchor.map_or(rightmost, |a| a.x - width / 2).clamp(area.left + margin, rightmost.max(area.left + margin));
+        let x =
+            anchor.map_or(rightmost, |a| a.x - width / 2).clamp(area.left + margin, rightmost.max(area.left + margin));
         // Against the top edge only when the icon is up there.
         let low = anchor.is_none_or(|a| a.y > (area.top + area.bottom) / 2);
         let y = if low { area.bottom - height - margin } else { area.top + margin };

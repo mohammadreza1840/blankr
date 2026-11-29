@@ -10,15 +10,17 @@ use std::path::PathBuf;
 use blankr_core::workspace::{Platform, Workspace};
 use blankr_core::zoom::Zoom;
 use blankr_core::{DocumentKind, editing, highlight, text::line_count};
-use blankr_ui::mac::{Backdrop, Debounce, Prefs, after, apply_edit, chrome, data_directory, mtm, ns, rect, set_dark_mode};
+use blankr_ui::mac::{
+    Backdrop, Debounce, Prefs, after, apply_edit, chrome, data_directory, mtm, ns, rect, set_dark_mode,
+};
 use blankr_ui::{keys, messages};
+use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::MainThreadOnly;
 use objc2_app_kit::{
     NSAlert, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSModalResponseOK, NSOpenPanel,
-    NSScrollView, NSScrollerStyle, NSTextView, NSTextViewDelegate, NSWindow, NSWindowDelegate,
-    NSWindowOrderingMode, NSWindowStyleMask,
+    NSScrollView, NSScrollerStyle, NSTextView, NSTextViewDelegate, NSWindow, NSWindowDelegate, NSWindowOrderingMode,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSMutableAttributedString, NSNumber, NSNumberFormatter, NSNumberFormatterStyle, NSRange, NSSize,

@@ -81,9 +81,9 @@ impl Notes {
 
     /// The notes in tab order.
     pub fn list(&self) -> Result<Vec<Note>> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT id, title, body, caret, updated FROM notes WHERE deleted_at IS NULL ORDER BY position, id")?;
+        let mut statement = self.conn.prepare(
+            "SELECT id, title, body, caret, updated FROM notes WHERE deleted_at IS NULL ORDER BY position, id",
+        )?;
         let rows = statement.query_map([], |r| {
             Ok(Note { id: r.get(0)?, title: r.get(1)?, body: r.get(2)?, caret: r.get(3)?, updated: r.get(4)? })
         })?;

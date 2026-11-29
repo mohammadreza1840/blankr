@@ -7,12 +7,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
-use block2::RcBlock;
 use blankr_core::highlight::{Role, Token};
 use blankr_core::text::{Decoded, decode};
 use blankr_core::theme::{CODE_FONT_SIZE, NOTE_FONT_SIZE, code_color};
 use blankr_core::workspace::Platform;
-use blankr_ui::mac::{user_directory, dynamic, mtm, ns};
+use blankr_ui::mac::{dynamic, mtm, ns, user_directory};
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, ClassType, msg_send};
@@ -25,8 +25,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSAttributedString, NSAttributedStringEnumerationOptions, NSData, NSDataWritingOptions, NSDate, NSDateFormatter,
     NSDictionary, NSKeyedArchiver, NSKeyedUnarchiver, NSLocale, NSMutableAttributedString, NSMutableDictionary,
-    NSNumber, NSRange, NSSize, NSSearchPathDirectory, NSString,
-    NSStringEncoding, NSURL, NSUTF8StringEncoding,
+    NSNumber, NSRange, NSSearchPathDirectory, NSSize, NSString, NSStringEncoding, NSURL, NSUTF8StringEncoding,
 };
 
 /// A tab's text with its formatting.
@@ -260,9 +259,9 @@ impl Platform for MacPlatform {
                 unsafe { (NSFontAttributeName, NSUnderlineStyleAttributeName, NSParagraphStyleAttributeName) };
             if let Some(font) = value::<NSFont>(attributes, font_key) {
                 let traits = font.fontDescriptor().symbolicTraits();
-                if traits.intersects(
-                    NSFontDescriptorSymbolicTraits::TraitBold | NSFontDescriptorSymbolicTraits::TraitItalic,
-                ) || font.pointSize() != NOTE_SIZE
+                if traits
+                    .intersects(NSFontDescriptorSymbolicTraits::TraitBold | NSFontDescriptorSymbolicTraits::TraitItalic)
+                    || font.pointSize() != NOTE_SIZE
                 {
                     found.set(true);
                 }
@@ -283,12 +282,8 @@ impl Platform for MacPlatform {
         let url = file_url(path).ok_or_else(unreadable)?;
         if is_rich_text(path) {
             // SAFETY: AppKit's reading option constants.
-            let options = unsafe {
-                attributes(&[(
-                    objc2_app_kit::NSDocumentTypeDocumentOption,
-                    NSRTFTextDocumentType.as_ref(),
-                )])
-            };
+            let options =
+                unsafe { attributes(&[(objc2_app_kit::NSDocumentTypeDocumentOption, NSRTFTextDocumentType.as_ref())]) };
             // SAFETY: options of the expected types; no attributes are returned.
             let raw = unsafe {
                 NSAttributedString::initWithURL_options_documentAttributes_error(
@@ -333,10 +328,9 @@ impl Platform for MacPlatform {
     fn decode_snapshot(&self, data: &[u8]) -> Option<Content> {
         let data = NSData::with_bytes(data);
         // SAFETY: only an attributed string is accepted.
-        let object = unsafe {
-            NSKeyedUnarchiver::unarchivedObjectOfClass_fromData_error(NSAttributedString::class(), &data)
-        }
-        .ok()?;
+        let object =
+            unsafe { NSKeyedUnarchiver::unarchivedObjectOfClass_fromData_error(NSAttributedString::class(), &data) }
+                .ok()?;
         object.downcast::<NSAttributedString>().ok()
     }
 

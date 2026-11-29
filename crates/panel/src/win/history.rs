@@ -3,9 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use blankr_core::theme::{
-    ACCENT, CHROME, DANGER, EDITOR_BG, Rgba, SECONDARY_TEXT, SEPARATOR, TERTIARY_TEXT, TEXT,
-};
+use blankr_core::theme::{ACCENT, CHROME, DANGER, EDITOR_BG, Rgba, SECONDARY_TEXT, SEPARATOR, TERTIARY_TEXT, TEXT};
 use blankr_store::{Item, Kind, now, search};
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
@@ -525,7 +523,8 @@ impl HistoryView {
             let Some(item) = item else { return };
             let px = |v: f64| (v * scale).round() as i32;
             let mut under = chrome();
-            let inner = RECT { left: px(4.0), top: px(1.0), right: canvas.width - px(4.0), bottom: canvas.height - px(1.0) };
+            let inner =
+                RECT { left: px(4.0), top: px(1.0), right: canvas.width - px(4.0), bottom: canvas.height - px(1.0) };
             if selected {
                 under = blend(Rgba { a: 0.22, ..themed(ACCENT) }, under);
                 canvas.round(inner, 6.0 * scale, under);

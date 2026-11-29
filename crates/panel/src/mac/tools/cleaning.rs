@@ -21,15 +21,14 @@ use blankr_ui::mac::{Backdrop, IconButton, Style, after, font, label, mtm, ns, r
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly, msg_send};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSBackingStoreType, NSColor, NSEvent,
-    NSFont, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSScreen, NSTextAlignment, NSTextField,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSBackingStoreType, NSColor, NSEvent, NSFont,
+    NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSScreen, NSTextAlignment, NSTextField,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, CFRunLoopSource, kCFRunLoopCommonModes};
 use objc2_core_graphics::{
-    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions,
-    CGEventTapPlacement, CGEventTapProxy, CGEventType, CGMainDisplayID, CGShieldingWindowLevel,
-    CGWarpMouseCursorPosition,
+    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
+    CGEventTapProxy, CGEventType, CGMainDisplayID, CGShieldingWindowLevel, CGWarpMouseCursorPosition,
 };
 use objc2_foundation::{NSPoint, NSTimer};
 
@@ -190,19 +189,20 @@ fn create_tap(locks_pointer: bool) -> Option<Tap> {
     // Keys, modifiers and the media keys; or every kind of event, filtered in `handle`.
     let mask: u64 = if locks_pointer { !0 } else { 1 << 10 | 1 << 11 | 1 << 12 | 1 << 14 };
     // The earliest point sees gestures and system shortcuts first.
-    let port = [CGEventTapLocation::HIDEventTap, CGEventTapLocation::SessionEventTap].into_iter().find_map(|place| {
-        // SAFETY: `tapped` matches the callback type and needs no user data.
-        unsafe {
-            CGEvent::tap_create(
-                place,
-                CGEventTapPlacement::HeadInsertEventTap,
-                CGEventTapOptions::Default,
-                mask,
-                Some(tapped),
-                std::ptr::null_mut(),
-            )
-        }
-    })?;
+    let port =
+        [CGEventTapLocation::HIDEventTap, CGEventTapLocation::SessionEventTap].into_iter().find_map(|place| {
+            // SAFETY: `tapped` matches the callback type and needs no user data.
+            unsafe {
+                CGEvent::tap_create(
+                    place,
+                    CGEventTapPlacement::HeadInsertEventTap,
+                    CGEventTapOptions::Default,
+                    mask,
+                    Some(tapped),
+                    std::ptr::null_mut(),
+                )
+            }
+        })?;
     let source = CFMachPort::new_run_loop_source(None, Some(&port), 0)?;
     // SAFETY: AppKit's run loop mode constant.
     CFRunLoop::main()?.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
@@ -383,11 +383,13 @@ impl Tool for Cleaning {
             // Tests run the whole thing except for taking anyone's keyboard away.
             None
         } else {
-            let permission = || Note {
+            let permission = || {
+                Note {
                 text: "Cleaning Mode needs the Accessibility permission to switch off the keyboard. Allow \
                        BlankrPanel, then try again. If it is already listed after an update, remove it and add it again."
                     .into(),
                 fix: Some(Fix::Accessibility),
+            }
             };
             if !system::accessibility_trusted(true) {
                 return Err(permission());

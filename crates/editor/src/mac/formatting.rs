@@ -4,9 +4,9 @@
 use blankr_core::editing;
 use blankr_core::theme::NOTE_FONT_SIZE;
 use blankr_ui::mac::{apply_edit, mtm};
+use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::msg_send;
 use objc2_app_kit::{
     NSFont, NSFontAttributeName, NSFontDescriptorSymbolicTraits, NSFontManager, NSFontTraitMask,
     NSMutableParagraphStyle, NSParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment, NSTextStorage,
@@ -145,7 +145,8 @@ pub fn toggle_underline(view: &NSTextView) {
     edit_attributes(view, selection, |storage| {
         // SAFETY: the selection starts inside the storage; a number value over it.
         unsafe {
-            let current = number_of(storage.attribute_atIndex_effectiveRange(key, selection.location, std::ptr::null_mut()));
+            let current =
+                number_of(storage.attribute_atIndex_effectiveRange(key, selection.location, std::ptr::null_mut()));
             storage.addAttribute_value_range(key, &NSNumber::new_isize(isize::from(current == 0)), selection);
         }
     });

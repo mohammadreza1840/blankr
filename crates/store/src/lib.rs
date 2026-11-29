@@ -2,8 +2,8 @@
 //! editor's session, so they survive restarts and updates. Only the menu bar / tray helper
 //! uses this crate; nothing here ever talks to the network.
 
-mod db;
 pub mod clipboard;
+mod db;
 pub mod notes;
 pub mod privacy;
 pub mod search;

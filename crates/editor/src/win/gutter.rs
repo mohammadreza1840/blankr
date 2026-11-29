@@ -48,12 +48,7 @@ fn draw(canvas: &Canvas, edit: RichEdit, state: &State) {
         if top > canvas.height {
             break;
         }
-        let area = RECT {
-            left: 0,
-            top,
-            right: canvas.width - (8.0 * scale) as i32,
-            bottom: top + row(start, top),
-        };
+        let area = RECT { left: 0, top, right: canvas.width - (8.0 * scale) as i32, bottom: top + row(start, top) };
         canvas.text(&(line + 1).to_string(), area, &font, color, Align::Right);
     }
 }

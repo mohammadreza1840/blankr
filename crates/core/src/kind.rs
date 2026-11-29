@@ -73,7 +73,9 @@ fn lookup_file_name(name: &str) -> Option<&'static str> {
     Some(match name {
         "Makefile" | "makefile" | "GNUmakefile" => "makefile",
         "CMakeLists.txt" => "cmake",
-        "Gemfile" | "Rakefile" | "Podfile" | "Fastfile" | "Brewfile" | "Vagrantfile" | "Appfile" | "Dangerfile" => "ruby",
+        "Gemfile" | "Rakefile" | "Podfile" | "Fastfile" | "Brewfile" | "Vagrantfile" | "Appfile" | "Dangerfile" => {
+            "ruby"
+        }
         "Jenkinsfile" => "groovy",
         ".bashrc" | ".bash_profile" | ".zshrc" | ".zprofile" | ".profile" | ".zshenv" | ".env" | ".gitignore"
         | ".dockerignore" => "bash",
@@ -101,7 +103,10 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("go", "go"),
     ("rust", "rs"),
     ("php", "php phtml php3 php4 php5 phps"),
-    ("xml", "html htm xhtml xml plist svg xsd xsl xslt rss atom csproj vbproj fsproj storyboard xib vue svelte astro erb ejs jsp aspx cshtml razor wsdl"),
+    (
+        "xml",
+        "html htm xhtml xml plist svg xsd xsl xslt rss atom csproj vbproj fsproj storyboard xib vue svelte astro erb ejs jsp aspx cshtml razor wsdl",
+    ),
     ("css", "css"),
     ("scss", "scss sass"),
     ("less", "less"),

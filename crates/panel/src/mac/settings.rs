@@ -8,10 +8,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSSlider, NSTextAlignment,
-    NSApplication, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlStateValueOn, NSFontWeightRegular,
-    NSFontWeightSemibold, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSTextDelegate, NSTextField,
-    NSTextView, NSTextViewDelegate, NSView,
+    NSAccessibility, NSApplication, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlStateValueOn,
+    NSFontWeightRegular, NSFontWeightSemibold, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSSlider,
+    NSTextAlignment, NSTextDelegate, NSTextField, NSTextView, NSTextViewDelegate, NSView,
 };
 use objc2_foundation::{NSArray, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSURL};
 
@@ -42,7 +41,8 @@ const SIZE: isize = 20;
 const KEEP: isize = 21;
 const ORDER: isize = 22;
 
-const SIZES: &[(u32, &str)] = &[(50, "50 items"), (100, "100 items"), (200, "200 items"), (500, "500 items"), (1000, "1,000 items")];
+const SIZES: &[(u32, &str)] =
+    &[(50, "50 items"), (100, "100 items"), (200, "200 items"), (500, "500 items"), (1000, "1,000 items")];
 const AGES: &[(u32, &str)] = &[(0, "Until pushed out"), (1, "1 day"), (7, "7 days"), (30, "30 days"), (90, "90 days")];
 const ORDERS: &[(Sort, &str)] =
     &[(Sort::LastCopied, "Last copied"), (Sort::FirstCopied, "First copied"), (Sort::MostCopied, "Most copied")];
@@ -201,7 +201,8 @@ impl Column<'_> {
         NSAccessibility::setAccessibilityLabel(&*slider, Some(&ns(title)));
         self.place(&slider, LEFT + 170.0, INNER - 214.0, 24.0);
         // SAFETY: AppKit's weight constant.
-        let shown = label(&format!("{value}%"), &font(12.0, unsafe { NSFontWeightRegular }), &NSColor::secondaryLabelColor());
+        let shown =
+            label(&format!("{value}%"), &font(12.0, unsafe { NSFontWeightRegular }), &NSColor::secondaryLabelColor());
         shown.setAlignment(NSTextAlignment::Right);
         shown.setFrame(rect(WIDTH - LEFT - 40.0, self.y + 4.0, 40.0, 16.0));
         self.page.addSubview(&shown);
@@ -418,8 +419,7 @@ impl SettingsView {
             text.setDelegate(Some(ProtocolObject::from_ref(&*self.target)));
         }
         c.y += 66.0;
-        let invalid: Vec<&String> =
-            settings.ignore_patterns.iter().filter(|p| regex_check(p).is_some()).collect();
+        let invalid: Vec<&String> = settings.ignore_patterns.iter().filter(|p| regex_check(p).is_some()).collect();
         if let Some(first) = invalid.first() {
             c.note(&format!("This pattern isn't valid and is not applied: {first}"), &NSColor::systemRedColor());
         }

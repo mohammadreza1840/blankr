@@ -243,8 +243,7 @@ impl Clipboard {
 
     /// Moves an entry to the top after it is copied again from the list.
     pub fn touch(&self, id: i64, at: i64) -> Result<()> {
-        self.conn
-            .execute("UPDATE items SET last_copied = ?2, copies = copies + 1 WHERE id = ?1", params![id, at])?;
+        self.conn.execute("UPDATE items SET last_copied = ?2, copies = copies + 1 WHERE id = ?1", params![id, at])?;
         Ok(())
     }
 

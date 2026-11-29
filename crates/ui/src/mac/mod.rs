@@ -9,23 +9,25 @@ mod view;
 
 pub use button::{IconButton, Style};
 pub use directories::{data_directory, user_directory};
-pub use text::{apply_edit, toggle_checkbox_at};
 pub use ipc::{observe, post};
 pub use prefs::Prefs;
+pub use text::{apply_edit, toggle_checkbox_at};
 pub use view::{Backdrop, Edge};
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
 
-use block2::RcBlock;
 use blankr_core::theme::{self, Pair, Rgba};
+use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor,
-    NSFont, NSFontWeight, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSTextField, NSView,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSFont, NSFontWeight,
+    NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSTextField, NSView,
 };
-use objc2_foundation::{NSArray, NSBundle, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer};
+use objc2_foundation::{
+    NSArray, NSBundle, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
+};
 
 pub fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)

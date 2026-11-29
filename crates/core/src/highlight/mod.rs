@@ -134,8 +134,23 @@ pub fn supports(language: &str) -> bool {
 fn wants_operator_pass(language: &str) -> bool {
     !matches!(
         language,
-        "markdown" | "md" | "latex" | "tex" | "xml" | "html" | "diff" | "patch" | "http" | "properties" | "ini" | "toml"
-            | "css" | "scss" | "less" | "yaml" | "yml"
+        "markdown"
+            | "md"
+            | "latex"
+            | "tex"
+            | "xml"
+            | "html"
+            | "diff"
+            | "patch"
+            | "http"
+            | "properties"
+            | "ini"
+            | "toml"
+            | "css"
+            | "scss"
+            | "less"
+            | "yaml"
+            | "yml"
     )
 }
 
@@ -210,7 +225,11 @@ pub fn highlight_html(code: &str, language: &str) -> String {
 
 /// Most operators and brackets are not tokens of any grammar; color them in the gaps
 /// between tokens (never inside strings or comments, which are already tokens).
-fn with_operators_and_brackets(text: &str, language: &str, spans: Vec<(usize, usize, Role)>) -> Vec<(usize, usize, Role)> {
+fn with_operators_and_brackets(
+    text: &str,
+    language: &str,
+    spans: Vec<(usize, usize, Role)>,
+) -> Vec<(usize, usize, Role)> {
     let b = text.as_bytes();
     let mut out = Vec::with_capacity(spans.len() * 2);
     let word_before = |i: usize| text[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');

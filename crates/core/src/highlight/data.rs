@@ -257,7 +257,8 @@ pub(crate) fn ini(s: &str, base: usize, out: &mut Spans) {
             }
             b',' => {
                 // Inside an inline table the next item is another key.
-                expecting_key = array_depth > 0 && s[i + 1..].split(['\n', '}', ',']).next().is_some_and(|t| t.contains('='));
+                expecting_key =
+                    array_depth > 0 && s[i + 1..].split(['\n', '}', ',']).next().is_some_and(|t| t.contains('='));
                 i += 1;
             }
             b'$' => {
@@ -275,7 +276,8 @@ pub(crate) fn ini(s: &str, base: usize, out: &mut Spans) {
                 }
                 let word = s[i..j].trim_end();
                 // Dates and times are numbers too.
-                let numeric = word.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+') && !word.contains(' ');
+                let numeric =
+                    word.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+') && !word.contains(' ');
                 if numeric || listed("true false yes no on off", word) {
                     out.push(base + i, base + i + word.len(), Role::Number);
                 }
@@ -434,7 +436,13 @@ pub(crate) fn markdown(s: &str, base: usize, out: &mut Spans) {
 
 pub(crate) fn diff(s: &str, base: usize, out: &mut Spans) {
     for (start, line) in lines(s) {
-        let role = if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") || line.starts_with("===") || line.starts_with("***") {
+        let role = if line.starts_with("+++")
+            || line.starts_with("---")
+            || line.starts_with("diff ")
+            || line.starts_with("index ")
+            || line.starts_with("===")
+            || line.starts_with("***")
+        {
             Role::Comment
         } else if line.starts_with("@@") {
             Role::Meta

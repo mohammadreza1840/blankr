@@ -12,9 +12,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityRadioButtonRole, NSAutoresizingMaskOptions, NSBezierPath, NSColor, NSControl, NSControlTextEditingDelegate, NSEvent,
-    NSFocusRingType, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSMenu, NSMenuItem, NSScrollView,
-    NSTextField, NSTextFieldDelegate, NSTextView, NSView,
+    NSAccessibility, NSAccessibilityRadioButtonRole, NSAutoresizingMaskOptions, NSBezierPath, NSColor, NSControl,
+    NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFontWeightMedium, NSFontWeightRegular,
+    NSFontWeightSemibold, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSRange, NSRect, NSSize, NSString};
 
@@ -288,7 +288,8 @@ impl NotesView {
         let secondary = NSColor::secondaryLabelColor();
         // SAFETY: AppKit's weight constants.
         let small = font(11.0, unsafe { NSFontWeightRegular });
-        let placeholder = label("No notes yet. Press + to start one.", &font(13.0, unsafe { NSFontWeightRegular }), &secondary);
+        let placeholder =
+            label("No notes yet. Press + to start one.", &font(13.0, unsafe { NSFontWeightRegular }), &secondary);
         placeholder.setAlignment(objc2_app_kit::NSTextAlignment::Center);
         placeholder.setFrame(rect(20.0, height / 2.0 - 20.0, WIDTH - 40.0, 20.0));
         view.addSubview(&placeholder);
@@ -565,11 +566,7 @@ impl NotesView {
         self.select(notes, id);
         let Ok(list) = notes.list() else { return };
         let Some(note) = list.iter().find(|n| n.id == id) else { return };
-        let chip = self
-            .strip
-            .subviews()
-            .iter()
-            .find(|v| v.downcast_ref::<Chip>().is_some_and(|c| c.ivars().id == id));
+        let chip = self.strip.subviews().iter().find(|v| v.downcast_ref::<Chip>().is_some_and(|c| c.ivars().id == id));
         let Some(chip) = chip else { return };
         for child in chip.subviews().iter() {
             child.setHidden(true);

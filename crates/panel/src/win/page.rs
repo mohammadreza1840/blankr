@@ -17,8 +17,8 @@ use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::windows::core::{HSTRING, w};
 use blankr_ui::win::{
     Align, Button, ButtonState, Canvas, Font, Surface, blend, client_size, create_control, destroy, focus, focused,
-    forget, icon_font, move_window, redraw_all, send, set_colors, set_window_text, show, style_scrollbars,
-    text_width, themed, window_rect,
+    forget, icon_font, move_window, redraw_all, send, set_colors, set_window_text, show, style_scrollbars, text_width,
+    themed, window_rect,
 };
 
 thread_local! {
@@ -290,9 +290,7 @@ impl ScrollPage {
                 }
             },
             move |_, message, wparam: WPARAM, lparam: LPARAM| {
-                let slider = |control: isize| {
-                    slid.borrow().iter().find(|(c, _)| *c == control).map(|(_, a)| a.clone())
-                };
+                let slider = |control: isize| slid.borrow().iter().find(|(c, _)| *c == control).map(|(_, a)| a.clone());
                 match message {
                     WM_HSCROLL => slider(lparam.0).map(|action| {
                         // TBM_GETPOS
@@ -305,8 +303,7 @@ impl ScrollPage {
                         slider(from.0 as isize).and_then(|_| super::slider::draw(lparam, scale))
                     }
                     WM_COMMAND if (wparam.0 >> 16) as u32 == EN_CHANGE => {
-                        let found =
-                            edited.borrow().iter().find(|(c, _)| *c == lparam.0).map(|(_, a)| a.clone());
+                        let found = edited.borrow().iter().find(|(c, _)| *c == lparam.0).map(|(_, a)| a.clone());
                         found.map(|action| {
                             action();
                             LRESULT(0)

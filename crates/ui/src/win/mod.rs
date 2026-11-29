@@ -18,8 +18,7 @@ pub use ipc::{listen, observe, post, running};
 pub use prefs::Prefs;
 pub use timer::{Debounce, after, every, stop_timer};
 pub use widgets::{
-    Button, ButtonState, Paint, Surface, child_message, forget, set_colors, set_list_drawing, surface_message,
-    tooltip,
+    Button, ButtonState, Paint, Surface, child_message, forget, set_colors, set_list_drawing, surface_message, tooltip,
 };
 pub use window::*;
 pub use windows;

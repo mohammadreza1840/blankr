@@ -32,11 +32,7 @@ pub struct Style {
 impl Style {
     /// Secondary-colored, turning accent-colored when active.
     pub fn tool(scale: f64) -> Style {
-        Style {
-            tint: NSColor::secondaryLabelColor(),
-            active_tint: NSColor::controlAccentColor(),
-            radius: 5.0 * scale,
-        }
+        Style { tint: NSColor::secondaryLabelColor(), active_tint: NSColor::controlAccentColor(), radius: 5.0 * scale }
     }
 }
 

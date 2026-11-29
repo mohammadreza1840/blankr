@@ -7,8 +7,8 @@ use blankr_store::privacy::{self, Skip};
 use blankr_store::{Clip, Kind, Settings, clipboard::MAX_ITEM_BYTES};
 use blankr_ui::win::windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, POINT};
 use blankr_ui::win::windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW,
-    GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW, GetClipboardOwner,
+    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use blankr_ui::win::windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -170,7 +170,13 @@ fn bmp_file(dib: &[u8]) -> Option<Vec<u8>> {
     let bits = u16::from_le_bytes(dib.get(14..16)?.try_into().ok()?);
     let compression = long(16)?;
     let used = long(32)? as usize;
-    let palette = if used != 0 { used } else if bits <= 8 { 1 << bits } else { 0 };
+    let palette = if used != 0 {
+        used
+    } else if bits <= 8 {
+        1 << bits
+    } else {
+        0
+    };
     // BI_BITFIELDS with the smallest header keeps its color masks after it.
     let masks = if header == 40 && compression == 3 { 12 } else { 0 };
     let pixels = 14usize.checked_add(header)?.checked_add(masks)?.checked_add(palette.checked_mul(4)?)?;
@@ -315,7 +321,8 @@ impl Monitor {
                 };
                 // SAFETY: a plain structure read as its bytes.
                 let mut data = unsafe {
-                    std::slice::from_raw_parts(std::ptr::from_ref(&header).cast::<u8>(), size_of::<DROPFILES>()).to_vec()
+                    std::slice::from_raw_parts(std::ptr::from_ref(&header).cast::<u8>(), size_of::<DROPFILES>())
+                        .to_vec()
                 };
                 for path in paths.lines() {
                     data.extend(path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));

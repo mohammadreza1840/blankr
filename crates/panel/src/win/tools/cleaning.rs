@@ -162,15 +162,15 @@ fn screens() -> Vec<RECT> {
 
 /// The progress of the countdown and of the exit keys.
 fn progress() -> (u32, f64, bool) {
-    ACTIVE.with(|active| {
-        let moment = now();
-        active.try_borrow().ok().and_then(|a| {
-            a.as_ref().map(|a| {
-                (a.session.remaining(moment), a.session.hold_progress(moment), a.session.locks_pointer)
+    ACTIVE
+        .with(|active| {
+            let moment = now();
+            active.try_borrow().ok().and_then(|a| {
+                a.as_ref()
+                    .map(|a| (a.session.remaining(moment), a.session.hold_progress(moment), a.session.locks_pointer))
             })
         })
-    })
-    .unwrap_or((0, 0.0, false))
+        .unwrap_or((0, 0.0, false))
 }
 
 const BAR: f64 = 220.0;
@@ -184,12 +184,7 @@ fn paint(canvas: &Canvas, scale: f64) {
     let grey = rgb(0x9A9A9A);
     let mut top = f64::from(canvas.height) / 2.0 - CONTENT / 2.0 * scale;
     let mut line = |text: &str, font: Font, color: Rgba, height: f64, gap: f64| {
-        let area = RECT {
-            left: 0,
-            top: top as i32,
-            right: canvas.width,
-            bottom: (top + height * scale) as i32,
-        };
+        let area = RECT { left: 0, top: top as i32, right: canvas.width, bottom: (top + height * scale) as i32 };
         canvas.text(text, area, &font, color, Align::Center);
         top += (height + gap) * scale;
     };
@@ -236,7 +231,13 @@ fn cover(area: RECT, locks_pointer: bool) -> Cover {
     if !locks_pointer {
         let button = Button::new(page.hwnd, "Finish Cleaning Mode", move |canvas, state| {
             canvas.fill(canvas.bounds(), rgb(0x000000));
-            let fill = if state.pressed { 0x404040 } else if state.hover { 0x333333 } else { 0x262626 };
+            let fill = if state.pressed {
+                0x404040
+            } else if state.hover {
+                0x333333
+            } else {
+                0x262626
+            };
             canvas.round(canvas.bounds(), 6.0 * scale, rgb(fill));
             let font = Font::semibold(14.0 * scale);
             canvas.text("Finish Cleaning", canvas.bounds(), &font, rgb(0xFFFFFF), Align::Center);

@@ -36,7 +36,8 @@ pub fn detect(text: &str) -> Option<&'static str> {
         (
             "python",
             count(&|l| {
-                ((l.starts_with("def ") || l.starts_with("class ") || l.starts_with("if ") || l.starts_with("for ")) && ends(l, ':'))
+                ((l.starts_with("def ") || l.starts_with("class ") || l.starts_with("if ") || l.starts_with("for "))
+                    && ends(l, ':'))
                     || (l.starts_with("from ") && l.contains(" import "))
                     || (l.starts_with("import ") && !l.ends_with(';') && l.split(' ').count() == 2)
                     || l.starts_with("self.")
@@ -56,12 +57,19 @@ pub fn detect(text: &str) -> Option<&'static str> {
         (
             "cpp",
             count(&|l| {
-                l.starts_with("#include ") || l.starts_with("#define ") || l.starts_with("using namespace ") || l.starts_with("int main(")
+                l.starts_with("#include ")
+                    || l.starts_with("#define ")
+                    || l.starts_with("using namespace ")
+                    || l.starts_with("int main(")
             }) * 2,
         ),
         (
             "go",
-            count(&|l| (l.starts_with("func ") && ends(l, '{')) || (l.starts_with("package ") && l.split(' ').count() == 2) || l.contains(":= ")),
+            count(&|l| {
+                (l.starts_with("func ") && ends(l, '{'))
+                    || (l.starts_with("package ") && l.split(' ').count() == 2)
+                    || l.contains(":= ")
+            }),
         ),
         (
             "rust",
@@ -76,7 +84,9 @@ pub fn detect(text: &str) -> Option<&'static str> {
             "sql",
             count(&|l| {
                 let u = l.to_ascii_uppercase();
-                u.starts_with("SELECT ") && (u.contains(" FROM ") || !u.contains('.')) && (u.contains(',') || u.contains('*') || u.contains(" FROM "))
+                u.starts_with("SELECT ")
+                    && (u.contains(" FROM ") || !u.contains('.'))
+                    && (u.contains(',') || u.contains('*') || u.contains(" FROM "))
                     || u.starts_with("CREATE TABLE ")
                     || u.starts_with("INSERT INTO ")
                     || (u.starts_with("FROM ") && l.starts_with("FROM "))
@@ -86,7 +96,11 @@ pub fn detect(text: &str) -> Option<&'static str> {
         (
             "css",
             if sample.contains('{') && sample.contains('}') {
-                count(&|l| ends(l, ';') && l.split_once(": ").is_some_and(|(k, _)| k.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')))
+                count(&|l| {
+                    ends(l, ';')
+                        && l.split_once(": ")
+                            .is_some_and(|(k, _)| k.bytes().all(|c| c.is_ascii_lowercase() || c == b'-'))
+                })
             } else {
                 0
             },

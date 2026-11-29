@@ -43,8 +43,7 @@ enum Command {
 
 const SIZES: &[(u32, &str)] =
     &[(50, "50 items"), (100, "100 items"), (200, "200 items"), (500, "500 items"), (1000, "1,000 items")];
-const AGES: &[(u32, &str)] =
-    &[(0, "Until pushed out"), (1, "1 day"), (7, "7 days"), (30, "30 days"), (90, "90 days")];
+const AGES: &[(u32, &str)] = &[(0, "Until pushed out"), (1, "1 day"), (7, "7 days"), (30, "30 days"), (90, "90 days")];
 const ORDERS: &[(Sort, &str)] =
     &[(Sort::LastCopied, "Last copied"), (Sort::FirstCopied, "First copied"), (Sort::MostCopied, "Most copied")];
 
@@ -286,8 +285,7 @@ impl SettingsView {
         heading(c, "DATA");
         let confirm = self.confirm.borrow().clone();
         let clear = if confirm == Some(Command::Clear) { "Click Again to Clear" } else { "Clear History" };
-        let all =
-            if confirm == Some(Command::ClearAll) { "Click Again to Remove All" } else { "Clear Including Pins" };
+        let all = if confirm == Some(Command::ClearAll) { "Click Again to Remove All" } else { "Clear Including Pins" };
         buttons(c, vec![(clear, Command::Clear), (all, Command::ClearAll)]);
         note(c, "Notes and clipboard history stay on this PC. Blankr. never sends them anywhere.", secondary);
         let message = self.message.borrow().clone();

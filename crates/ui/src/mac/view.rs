@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSColor, NSRectFillUsingOperation, NSCompositingOperation, NSView};
+use objc2_app_kit::{NSColor, NSCompositingOperation, NSRectFillUsingOperation, NSView};
 use objc2_foundation::{NSRect, NSSize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

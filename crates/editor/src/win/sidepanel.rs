@@ -4,15 +4,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use blankr_core::DocumentKind;
 use blankr_core::theme::{ACCENT, CHROME, Rgba, SECONDARY_TEXT, SEPARATOR, TERTIARY_TEXT, TEXT, rgb};
 use blankr_core::zoom::{READING_RANGE, Zoom};
-use blankr_core::DocumentKind;
 use blankr_ui::win::richedit::Format;
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL;
 use blankr_ui::win::{
-    Align, Button, ButtonState, Canvas, Font, Surface, blend, client_size, destroy, icon_font, invalidate,
-    move_window, redraw_all, themed, tooltip, window_rect,
+    Align, Button, ButtonState, Canvas, Font, Surface, blend, client_size, destroy, icon_font, invalidate, move_window,
+    redraw_all, themed, tooltip, window_rect,
 };
 
 /// A command a tool button runs.
@@ -230,10 +230,7 @@ impl SidePanel {
                 for &y in painted.dividers.borrow().iter() {
                     let half = (12.0 * scale).round() as i32;
                     let top = y - scroll;
-                    canvas.fill(
-                        RECT { left: width / 2 - half, top, right: width / 2 + half, bottom: top + 1 },
-                        line,
-                    );
+                    canvas.fill(RECT { left: width / 2 - half, top, right: width / 2 + half, bottom: top + 1 }, line);
                 }
                 if let Some(y) = painted.size_at.get() {
                     let top = y - scroll;

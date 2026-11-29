@@ -495,7 +495,9 @@ mod tests {
 
     #[test]
     fn links_bare_addresses_once() {
-        let html = render("See https://a.example/x_y_(z). Or www.b.example, a@c.example!\n\n[t https://d.example](https://e.example) `https://f.example`\n");
+        let html = render(
+            "See https://a.example/x_y_(z). Or www.b.example, a@c.example!\n\n[t https://d.example](https://e.example) `https://f.example`\n",
+        );
         assert!(html.contains("<a href=\"https://a.example/x_y_(z)\">https://a.example/x_y_(z)</a>."), "{html}");
         assert!(html.contains("<a href=\"http://www.b.example\">www.b.example</a>,"), "{html}");
         assert!(html.contains("<a href=\"mailto:a@c.example\">a@c.example</a>!"), "{html}");
@@ -508,7 +510,9 @@ mod tests {
         let dir = crate::workspace::tests::temp_dir("md");
         std::fs::write(dir.join("a b.png"), b"hello").unwrap();
         std::fs::write(dir.join("secret.txt"), b"secret").unwrap();
-        let body = render("![x](<a b.png>) ![y](secret.txt) ![z](https://x.example/a.png) <img alt=\"q\" src=\"missing.png\">");
+        let body = render(
+            "![x](<a b.png>) ![y](secret.txt) ![z](https://x.example/a.png) <img alt=\"q\" src=\"missing.png\">",
+        );
         let page = page(&body, Some(&dir));
         assert!(page.contains("src=\"data:image/png;base64,aGVsbG8=\""), "{page}");
         assert!(page.contains("src=\"secret.txt\""));
