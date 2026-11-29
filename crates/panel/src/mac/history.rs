@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use blankr_store::{Item, Kind, now, search};
-use blankr_ui::mac::{Backdrop, Edge, IconButton, Style, font, label, mtm, ns, rect, symbol};
+use blankr_ui::mac::{Backdrop, Debounce, Edge, IconButton, Style, font, label, mtm, ns, rect, symbol};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, MainThreadOnly, define_class, msg_send, sel};
@@ -180,6 +180,8 @@ pub struct HistoryView {
     count: Retained<NSTextField>,
     clear: Retained<IconButton>,
     confirming_clear: Cell<bool>,
+    /// Restores the item count after a short message.
+    message: Debounce,
     items: RefCell<Vec<Item>>,
     /// Indexes of the entries matching the search, in list order.
     shown: RefCell<Vec<usize>>,
@@ -275,11 +277,26 @@ impl HistoryView {
             count,
             clear,
             confirming_clear: Cell::new(false),
+            message: Debounce::default(),
             items: RefCell::new(Vec::new()),
             shown: RefCell::new(Vec::new()),
             icons: RefCell::new(HashMap::new()),
             _list: list,
         }
+    }
+
+    /// Shows a short message, such as "Copied", where the item count is.
+    pub fn say(&self, message: &str) {
+        self.count.setStringValue(&ns(message));
+        self.message.schedule(1.5, || {
+            super::with(|app| app.refresh_history());
+        });
+    }
+
+    /// The next refresh picks the latest copy.
+    pub fn deselect(&self) {
+        // SAFETY: no sender is needed.
+        unsafe { self.table.deselectAll(None) };
     }
 
     pub fn focus(&self) {

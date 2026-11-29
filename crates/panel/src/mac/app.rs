@@ -1,7 +1,6 @@
 //! The helper's state and what ties its parts together.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::time::Instant;
 
 use blankr_core::VERSION;
 use blankr_store::privacy::{self, TextRules};
@@ -22,7 +21,7 @@ use super::Delegate;
 use super::history::HistoryView;
 use super::hotkeys::Hotkeys;
 use super::notes::NotesView;
-use super::pasteboard::{self, Monitor};
+use super::pasteboard::Monitor;
 use super::settings::SettingsView;
 use super::system;
 use super::window::{PanelWindow, menu_bar_edit_commands};
@@ -82,9 +81,8 @@ pub struct App {
     taken: RefCell<Vec<Shortcut>>,
     recording: Cell<Option<Shortcut>>,
     ignore_next: Cell<bool>,
-    /// A file chooser or alert is open, so losing the keyboard must not close the panel.
+    /// A file chooser is open, so the panel's keyboard commands are off.
     modal: Cell<bool>,
-    closed_by_focus: Cell<Option<Instant>>,
 }
 
 /// What the command line asked to show: `--show <tab or "">`.
@@ -166,7 +164,6 @@ impl App {
             recording: Cell::new(None),
             ignore_next: Cell::new(false),
             modal: Cell::new(false),
-            closed_by_focus: Cell::new(None),
         })
     }
 
@@ -251,7 +248,7 @@ impl App {
     }
 
     pub fn open_editor(&self) {
-        self.hide();
+        self.flush();
         system::open_editor();
     }
 
@@ -374,7 +371,7 @@ impl App {
             added
         };
         match added {
-            Ok(Some(_)) => self.refresh_history(),
+            Ok(Some(_)) => self.show_new_copy(),
             Ok(None) => {}
             Err(e) => eprintln!("Blankr: recording a copy failed: {e}"),
         }
@@ -386,6 +383,17 @@ impl App {
 
     pub fn clipboard_asks(&self) -> bool {
         self.monitor.asks()
+    }
+
+    /// Puts a new copy in view. While the panel sits open beside other work, the
+    /// selection follows the latest copy.
+    fn show_new_copy(&self) {
+        if let Some(ui) = self.ui.get()
+            && !ui.window.has_keyboard()
+        {
+            ui.history.deselect();
+        }
+        self.refresh_history();
     }
 
     pub fn refresh_history(&self) {
@@ -404,15 +412,23 @@ impl App {
         };
         self.monitor.write(&contents, choice == Choice::PastePlain);
         let _ = self.history.borrow().touch(id, now());
-        self.hide();
+        self.refresh_history();
         let paste = match choice {
             Choice::Standard => self.settings().paste_automatically,
             Choice::Copy => false,
             Choice::Paste | Choice::PastePlain => true,
         };
-        if paste && system::accessibility_trusted(true) {
-            // Once the previous window has the keyboard again.
-            after(0.1, system::paste);
+        let pasting = paste && system::accessibility_trusted(true);
+        if let Some(ui) = self.ui.get() {
+            ui.history.say(if pasting { "Pasted" } else { "Copied" });
+            if pasting {
+                // The panel stays open; the app you were in takes the keyboard back.
+                ui.window.give_back_keyboard();
+            }
+        }
+        if pasting {
+            // Once that app has the keyboard again.
+            after(0.15, system::paste);
         }
     }
 
@@ -464,7 +480,8 @@ impl App {
 
     pub fn hotkey(&self, id: u32) {
         let page = if id == SHOW_CLIPBOARD_HOTKEY { Page::Clipboard } else { Page::Notes };
-        if self.ui.get().is_some_and(|ui| ui.window.visible()) && self.page.get() == page {
+        // A panel that is open but not being typed in is brought into use, not closed.
+        if self.ui.get().is_some_and(|ui| ui.window.visible() && ui.window.has_keyboard()) && self.page.get() == page {
             self.hide();
         } else {
             self.show(page);
@@ -560,11 +577,9 @@ impl App {
             self.show_status_menu();
             return;
         }
-        // The click itself may just have closed the panel by taking the keyboard from it.
-        let just_closed = self.closed_by_focus.take().is_some_and(|t| t.elapsed().as_millis() < 300);
         if self.ui.get().is_some_and(|ui| ui.window.visible()) {
             self.hide();
-        } else if !just_closed {
+        } else {
             self.show(self.page.get());
         }
     }
@@ -709,14 +724,16 @@ impl App {
         ui.history.release();
     }
 
+    /// The panel stays open when you switch to something else; only what you typed is
+    /// written out straight away.
     pub fn resigned_key(&self) {
-        if self.modal.get() || pasteboard::quiet() {
-            return;
-        }
-        if self.ui.get().is_some_and(|ui| ui.window.visible()) {
-            self.hide();
-            self.closed_by_focus.set(Some(Instant::now()));
-        }
+        self.stop_recording();
+        self.flush();
+    }
+
+    /// Times such as "5 min ago" may be out of date after the panel sat open.
+    pub fn became_key(&self) {
+        self.refresh_history();
     }
 
     // Notes

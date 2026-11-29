@@ -1,5 +1,6 @@
 //! The floating panel under the menu bar icon. It takes the keyboard without bringing
-//! Blankr. forward, so the app you were in stays active and can receive a paste.
+//! Blankr. forward, so the app you were in stays active and can receive a paste. It stays
+//! open, above other windows and on every desktop, until it is closed.
 
 use blankr_ui::mac::{Backdrop, Edge, IconButton, Style, chrome, mtm, ns, rect};
 use objc2::rc::Retained;
@@ -82,7 +83,7 @@ impl PanelWindow {
         }
         panel.setLevel(if quiet() { 0 } else { LEVEL });
         panel.setCollectionBehavior(
-            NSWindowCollectionBehavior::MoveToActiveSpace | NSWindowCollectionBehavior::FullScreenAuxiliary,
+            NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
         panel.setHidesOnDeactivate(false);
         // SAFETY: the window is kept for the life of the program.
@@ -219,6 +220,23 @@ impl PanelWindow {
 
     pub fn hide(&self) {
         self.panel.orderOut(None);
+    }
+
+    pub fn has_keyboard(&self) -> bool {
+        self.panel.isKeyWindow()
+    }
+
+    /// Hands typing back to the app in front while the panel stays on screen.
+    pub fn give_back_keyboard(&self) {
+        if !self.has_keyboard() {
+            return;
+        }
+        let animation = self.panel.animationBehavior();
+        self.panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
+        // Leaving the screen is what makes macOS return the keyboard.
+        self.panel.orderOut(None);
+        self.panel.orderFrontRegardless();
+        self.panel.setAnimationBehavior(animation);
     }
 }
 

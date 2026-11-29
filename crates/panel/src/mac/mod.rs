@@ -71,6 +71,11 @@ define_class!(
     }
 
     unsafe impl NSWindowDelegate for Delegate {
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_became_key(&self, _notification: &NSNotification) {
+            with(App::became_key);
+        }
+
         #[unsafe(method(windowDidResignKey:))]
         fn window_resigned_key(&self, _notification: &NSNotification) {
             with(App::resigned_key);
