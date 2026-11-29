@@ -11,6 +11,13 @@ use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSURL};
 
 const BUNDLE: &str = "Contents/Library/LoginItems/BlankrPanel.app";
 
+/// Environment settings that automated tests rely on; none in a release build.
+const TEST_SETUP: &[&str] = if cfg!(feature = "test-hooks") {
+    &["CFFIXED_USER_HOME", "BLANKR_TEST_PASTEBOARD", "BLANKR_TEST_APPEARANCE", "BLANKR_TEST_OLD_GLASS"]
+} else {
+    &[]
+};
+
 fn bundle() -> Option<PathBuf> {
     let app = NSBundle::mainBundle().bundlePath().to_string();
     Some(PathBuf::from(app).join(BUNDLE)).filter(|p| p.is_dir())
@@ -30,10 +37,7 @@ fn launch(show: Option<&str>) {
     configuration.setAddsToRecentItems(false);
     // A test copy running in a scratch home hands that setup to its helper.
     let handed_on: Vec<_> =
-        ["CFFIXED_USER_HOME", "BLANKR_TEST_PASTEBOARD", "BLANKR_TEST_APPEARANCE", "BLANKR_TEST_OLD_GLASS"]
-            .into_iter()
-            .filter_map(|name| Some((ns(name), ns(&std::env::var_os(name)?.to_string_lossy()))))
-            .collect();
+        TEST_SETUP.iter().filter_map(|name| Some((ns(name), ns(&std::env::var_os(name)?.to_string_lossy())))).collect();
     if !handed_on.is_empty() {
         let (names, values): (Vec<_>, Vec<_>) = handed_on.iter().map(|(n, v)| (&**n, &**v)).unzip();
         configuration.setEnvironment(&NSDictionary::from_slices(&names, &values));

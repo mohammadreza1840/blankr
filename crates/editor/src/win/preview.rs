@@ -156,7 +156,7 @@ impl State {
         if let Some(folder) = &page.folder {
             body = markdown::link_local_files(&body, folder, file_address);
         }
-        let html = markdown::page(&body, page.folder.as_deref());
+        let html = markdown::on_solid_paper(&markdown::page(&body, page.folder.as_deref()));
         // SAFETY: calls on this thread's web view.
         unsafe {
             let Ok(web) = controller.CoreWebView2() else { return };

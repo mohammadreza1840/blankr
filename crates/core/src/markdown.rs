@@ -255,6 +255,14 @@ pub fn page(body: &str, base: Option<&Path>) -> String {
     )
 }
 
+/// Gives a [`page`] pure white or black paper, for web views that can't show what is
+/// behind them. Left to itself, Chromium paints a dark page dark grey.
+pub fn on_solid_paper(page: &str) -> String {
+    let paper = "html { background: #fff; }\n\
+                 @media (prefers-color-scheme: dark) { html { background: #000; } }\n</style>";
+    page.replacen("</style>", paper, 1)
+}
+
 /// Points relative links at the files next to the document, for web views that can't be
 /// given a base address. Links to places within the page are left alone.
 pub fn link_local_files(html: &str, base: &Path, address: impl Fn(&Path) -> String) -> String {
@@ -465,6 +473,13 @@ details { margin-bottom: 1em; } summary { cursor: pointer; }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solid_paper_follows_light_and_dark() {
+        let page = on_solid_paper(&page("<p>text</p>", None));
+        assert!(page.contains("(prefers-color-scheme: dark) { html { background: #000; } }\n</style>"), "{page}");
+        assert_eq!(page.matches("</style>").count(), 1);
+    }
 
     #[test]
     fn renders_github_flavored_markdown() {

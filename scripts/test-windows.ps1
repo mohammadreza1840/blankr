@@ -172,6 +172,20 @@ function Drawn([IntPtr] $window) {
     $count
 }
 
+# The color on screen at one point inside a window, as "R,G,B".
+function Screen-Pixel([IntPtr] $window, [int] $x, [int] $y) {
+    $rect = [Native+Rect]::new()
+    [Native]::GetWindowRect($window, [ref] $rect) | Out-Null
+    if ($x -lt 0) { $x += $rect.Right - $rect.Left }
+    if ($y -lt 0) { $y += $rect.Bottom - $rect.Top }
+    $picture = [System.Drawing.Bitmap]::new(1, 1)
+    $graphics = [System.Drawing.Graphics]::FromImage($picture)
+    $graphics.CopyFromScreen($rect.Left + $x, $rect.Top + $y, 0, 0, $picture.Size)
+    $color = $picture.GetPixel(0, 0)
+    $graphics.Dispose(); $picture.Dispose()
+    "$($color.R),$($color.G),$($color.B)"
+}
+
 $personalize = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 function Personal([string] $name) {
     (Get-ItemProperty $personalize -Name $name -ErrorAction SilentlyContinue).$name
@@ -349,6 +363,7 @@ try {
     Check $rendered "the Markdown preview is drawn over glass"
     $measurements.Add("Markdown preview drawn after $([int]$waited.Elapsed.TotalMilliseconds) ms")
     Screenshot "editor-markdown"
+    Check ((Screen-Pixel $main 30 -60) -eq "0,0,0") "the dark preview is on pure black"
     if (-not $rendered) {
         # Tells a slow or broken web view apart from one that glass hides.
         $settings = Settings
