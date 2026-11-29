@@ -66,6 +66,8 @@ jobs:
         run: |
           record=target/debug/examples/record.exe
           "$record" "$RUNNER_TEMP/screen" screen
+          mkdir -p test-results
+          cp "$RUNNER_TEMP"/screen/Desktop/*.mp4 test-results/screen.mp4
           # The window test reads colors from videos; make sure that works here.
           "$record" "$RUNNER_TEMP/screen/Desktop/test recording 2026-01-02 at 03.04.05.mp4" pixel 1 0.5 0.5
           "$record" "$RUNNER_TEMP/area" area
@@ -82,6 +84,7 @@ jobs:
           path: |
             test-results/*.png
             test-results/*.txt
+            test-results/*.mp4
       - name: Install NSIS if the machine lacks it
         shell: pwsh
         run: |

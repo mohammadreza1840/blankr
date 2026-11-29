@@ -168,6 +168,9 @@ fn read_pixel(video: &Path, seconds: f64, x: f64, y: f64) -> Result<(u8, u8, u8)
             let (mut flags, mut at, mut sample) = (0u32, 0i64, None);
             step("decoding", reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)))?;
             decodes += 1;
+            if sample.is_none() {
+                eprintln!("video: read {decodes}: flags {flags:#x} at {at}");
+            }
             if let Some(sample) = sample {
                 if at > until && shown.is_some() {
                     break;
