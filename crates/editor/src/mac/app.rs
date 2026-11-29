@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use blankr_core::workspace::{Platform, Workspace};
 use blankr_core::zoom::Zoom;
 use blankr_core::{DocumentKind, editing, highlight, text::line_count};
-use blankr_ui::mac::{Backdrop, Debounce, Prefs, after, chrome, mtm, ns, rect, set_dark_mode};
+use blankr_ui::mac::{Backdrop, Debounce, Prefs, after, apply_edit, chrome, data_directory, mtm, ns, rect, set_dark_mode};
 use blankr_ui::{keys, messages};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -25,7 +25,7 @@ use objc2_foundation::{
 };
 
 use super::display::Display;
-use super::formatting::{self, apply_edit, line_at};
+use super::formatting::{self, line_at};
 use super::overlays::{StatusBar, ZoomBadge};
 use super::platform::{self, Content, MacPlatform};
 use super::preview::Preview;
@@ -164,7 +164,7 @@ impl App {
         let dark = prefs.bool(keys::DARK_MODE).unwrap_or(true);
         set_dark_mode(dark);
         let zoom = Zoom::new(prefs.number(UI_SCALE).unwrap_or(1.0), prefs.number(READING_ZOOM).unwrap_or(1.0));
-        let workspace = Workspace::open(MacPlatform, platform::data_directory());
+        let workspace = Workspace::open(MacPlatform, data_directory());
 
         let window = editor_window(delegate);
         let display = Display::new(&window, &prefs);

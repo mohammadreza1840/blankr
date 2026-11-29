@@ -70,6 +70,11 @@ impl TextRules {
     }
 }
 
+/// Why an ignore pattern can't be used, for the settings screen.
+pub fn pattern_error(pattern: &str) -> Option<String> {
+    regex_lite::Regex::new(pattern).err().map(|e| e.to_string())
+}
+
 /// Private keys, well-known access tokens, and lone strings shaped like generated
 /// passwords. A safety net on top of the markers apps set; it cannot catch everything.
 pub fn looks_sensitive(text: &str) -> bool {

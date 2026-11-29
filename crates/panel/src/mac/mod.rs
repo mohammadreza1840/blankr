@@ -1,0 +1,151 @@
+//! The macOS menu bar helper: application lifecycle and the events that reach it.
+
+mod app;
+mod history;
+mod hotkeys;
+mod notes;
+mod pasteboard;
+mod settings;
+mod system;
+mod window;
+
+use std::cell::OnceCell;
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+use app::App;
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent, NSEventMask, NSWindow,
+    NSWindowDelegate, NSWorkspace, NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification,
+};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
+
+thread_local! {
+    static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
+}
+
+/// Runs `action` on the helper, once it exists.
+fn with<R>(action: impl FnOnce(&App) -> R) -> Option<R> {
+    let app = APP.with(|app| app.get().cloned())?;
+    Some(action(&app))
+}
+
+define_class!(
+    // SAFETY: NSObject allows subclassing; this subclass has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "BlankrPanelDelegate"]
+    pub struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn did_finish_launching(&self, _notification: &NSNotification) {
+            let Some(app) = App::launch(self) else {
+                NSApplication::sharedApplication(self.mtm()).terminate(None);
+                return;
+            };
+            let app = Rc::new(app);
+            APP.with(|slot| {
+                let _ = slot.set(app);
+            });
+            install_key_monitor();
+            observe_system(self);
+            with(App::start);
+        }
+
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn terminate_after_last_window(&self, _application: &NSApplication) -> bool {
+            false
+        }
+
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _notification: &NSNotification) {
+            with(App::will_quit);
+        }
+    }
+
+    unsafe impl NSWindowDelegate for Delegate {
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_resigned_key(&self, _notification: &NSNotification) {
+            with(App::resigned_key);
+        }
+    }
+
+    impl Delegate {
+        #[unsafe(method(blankrStatusClicked:))]
+        fn status_clicked(&self, _sender: Option<&AnyObject>) {
+            with(App::status_clicked);
+        }
+
+        #[unsafe(method(blankrTabChosen:))]
+        fn tab_chosen(&self, _sender: Option<&AnyObject>) {
+            with(App::tab_chosen);
+        }
+
+        #[unsafe(method(blankrOpenEditor:))]
+        fn open_editor(&self, _sender: Option<&AnyObject>) {
+            with(App::open_editor);
+        }
+
+        #[unsafe(method(blankrNewNote:))]
+        fn new_note(&self, _sender: Option<&AnyObject>) {
+            with(App::new_note);
+        }
+
+        #[unsafe(method(blankrTogglePause:))]
+        fn toggle_pause(&self, _sender: Option<&AnyObject>) {
+            with(App::toggle_pause);
+        }
+
+        #[unsafe(method(blankrShowSettings:))]
+        fn show_settings(&self, _sender: Option<&AnyObject>) {
+            with(App::show_settings);
+        }
+
+        #[unsafe(method(blankrSystemWillStop:))]
+        fn system_will_stop(&self, _notification: &NSNotification) {
+            with(App::flush);
+        }
+    }
+);
+
+fn observe_system(delegate: &Delegate) {
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: AppKit's notification names; the delegate lives as long as the program.
+    unsafe {
+        for name in [NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification] {
+            center.addObserver_selector_name_object(delegate, sel!(blankrSystemWillStop:), Some(name), None);
+        }
+    }
+}
+
+/// The panel's keyboard commands, seen before whichever view has the keyboard.
+fn install_key_monitor() {
+    let block = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit passes a valid event, on the main thread.
+        let (event_ref, mtm) = unsafe { (event.as_ref(), MainThreadMarker::new_unchecked()) };
+        let window: Option<Retained<NSWindow>> = event_ref.window(mtm);
+        let handled = with(|app| app.key_pressed(window.as_deref(), event_ref));
+        if handled == Some(true) { std::ptr::null_mut() } else { event.as_ptr() }
+    });
+    // SAFETY: the handler returns the event it was given, or null to swallow it.
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };
+    // Installed for the life of the program.
+    std::mem::forget(monitor);
+}
+
+pub fn run() {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let application = NSApplication::sharedApplication(mtm);
+    application.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // SAFETY: plain NSObject initialization.
+    let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
+    application.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    application.run();
+}

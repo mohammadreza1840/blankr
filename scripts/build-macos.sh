@@ -6,6 +6,7 @@
 #   scripts/build-macos.sh --universal --dmg
 #
 # BLANKR_BUNDLE_ID builds a separate test copy that shares nothing with the installed app.
+# BLANKR_TEST_HOOKS=1 adds the hooks automated tests use; never for a release.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,8 +34,13 @@ if [[ $UNIVERSAL == 1 ]]; then
 else
   TARGETS=("$(rustc -vV | sed -n 's/^host: //p')")
 fi
+FEATURES=()
+if [[ ${BLANKR_TEST_HOOKS:-0} == 1 ]]; then
+  [[ $BUNDLE_ID == com.blankr.app ]] && { echo "test hooks need a separate BLANKR_BUNDLE_ID" >&2; exit 2; }
+  FEATURES=(--features blankr-panel/test-hooks)
+fi
 for target in "${TARGETS[@]}"; do
-  cargo build --release --locked --target "$target" --bins
+  cargo build --release --locked --target "$target" --bins ${FEATURES[@]+"${FEATURES[@]}"}
 done
 
 # One executable per program, holding every requested processor type.

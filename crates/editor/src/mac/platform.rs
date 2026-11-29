@@ -12,7 +12,7 @@ use blankr_core::highlight::{Role, Token};
 use blankr_core::text::{Decoded, decode};
 use blankr_core::theme::{CODE_FONT_SIZE, NOTE_FONT_SIZE, code_color};
 use blankr_core::workspace::Platform;
-use blankr_ui::mac::{dynamic, mtm, ns};
+use blankr_ui::mac::{user_directory, dynamic, mtm, ns};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, ClassType, msg_send};
@@ -25,7 +25,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSAttributedString, NSAttributedStringEnumerationOptions, NSData, NSDataWritingOptions, NSDate, NSDateFormatter,
     NSDictionary, NSKeyedArchiver, NSKeyedUnarchiver, NSLocale, NSMutableAttributedString, NSMutableDictionary,
-    NSNumber, NSRange, NSSize, NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString,
+    NSNumber, NSRange, NSSize, NSSearchPathDirectory, NSString,
     NSStringEncoding, NSURL, NSUTF8StringEncoding,
 };
 
@@ -232,18 +232,6 @@ fn read_legacy(url: &NSURL) -> Option<Retained<NSString>> {
 }
 
 pub struct MacPlatform;
-
-fn user_directory(directory: NSSearchPathDirectory) -> Option<PathBuf> {
-    let paths = NSSearchPathForDirectoriesInDomains(directory, NSSearchPathDomainMask::UserDomainMask, true);
-    paths.firstObject().map(|p| PathBuf::from(p.to_string()))
-}
-
-/// `~/Library/Application Support/Blankr`.
-pub fn data_directory() -> PathBuf {
-    user_directory(NSSearchPathDirectory::ApplicationSupportDirectory)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("Blankr")
-}
 
 impl Platform for MacPlatform {
     type Content = Content;

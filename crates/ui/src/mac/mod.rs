@@ -1,11 +1,15 @@
 //! AppKit helpers.
 
 mod button;
+mod directories;
 mod ipc;
 mod prefs;
+mod text;
 mod view;
 
 pub use button::{IconButton, Style};
+pub use directories::{data_directory, user_directory};
+pub use text::{apply_edit, toggle_checkbox_at};
 pub use ipc::{observe, post};
 pub use prefs::Prefs;
 pub use view::{Backdrop, Edge};

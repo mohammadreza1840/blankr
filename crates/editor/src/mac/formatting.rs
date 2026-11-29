@@ -1,9 +1,9 @@
 //! The note tools: bold, italic, underline, size, alignment, checklists and numbering.
 //! Every change goes through the text view so it can be undone and marks the tab edited.
 
-use blankr_core::editing::{self, Edit};
+use blankr_core::editing;
 use blankr_core::theme::NOTE_FONT_SIZE;
-use blankr_ui::mac::{mtm, ns};
+use blankr_ui::mac::{apply_edit, mtm};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::msg_send;
@@ -12,7 +12,7 @@ use objc2_app_kit::{
     NSMutableParagraphStyle, NSParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment, NSTextStorage,
     NSTextView, NSUnderlineStyleAttributeName,
 };
-use objc2_foundation::{NSAttributedString, NSMutableDictionary, NSNumber, NSRange, NSString};
+use objc2_foundation::{NSMutableDictionary, NSNumber, NSRange, NSString};
 
 use super::platform::{Attributes, note_font};
 
@@ -20,24 +20,6 @@ use super::platform::{Attributes, note_font};
 pub fn line_at(text: &NSString, at: usize) -> (NSRange, String) {
     let range = text.lineRangeForRange(NSRange::new(at.min(text.length()), 0));
     (range, text.substringWithRange(range).to_string())
-}
-
-/// Replaces text with the typing style, as one undoable step.
-pub fn apply_edit(view: &NSTextView, edit: &Edit) {
-    let range = NSRange::new(edit.start, edit.len);
-    let insert = ns(&edit.insert);
-    if !view.shouldChangeTextInRange_replacementString(range, Some(&insert)) {
-        return;
-    }
-    // SAFETY: typing attributes are valid attributes for new text.
-    unsafe {
-        let styled = NSAttributedString::new_with_attributes(&insert, &view.typingAttributes());
-        if let Some(storage) = view.textStorage() {
-            storage.replaceCharactersInRange_withAttributedString(range, &styled);
-        }
-    }
-    view.didChangeText();
-    view.setSelectedRange(NSRange::new(edit.caret, 0));
 }
 
 pub fn insert_checklist(view: &NSTextView) {

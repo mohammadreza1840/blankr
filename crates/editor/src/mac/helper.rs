@@ -7,7 +7,7 @@ use blankr_core::VERSION;
 use blankr_ui::mac::{Prefs, after, editor_id, ns, post};
 use blankr_ui::{PANEL_SUFFIX, keys, messages};
 use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
-use objc2_foundation::{NSArray, NSBundle, NSURL};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSURL};
 
 const BUNDLE: &str = "Contents/Library/LoginItems/BlankrPanel.app";
 
@@ -28,6 +28,11 @@ fn launch(show: Option<&str>) {
     let configuration = NSWorkspaceOpenConfiguration::configuration();
     configuration.setActivates(false);
     configuration.setAddsToRecentItems(false);
+    // A test copy running in a scratch home hands that home to its helper.
+    if let Some(home) = std::env::var_os("CFFIXED_USER_HOME") {
+        let value = ns(&home.to_string_lossy());
+        configuration.setEnvironment(&NSDictionary::from_slices(&[&*ns("CFFIXED_USER_HOME")], &[&*value]));
+    }
     if let Some(tab) = show {
         let arguments = [ns("--show"), ns(tab)];
         configuration.setArguments(&NSArray::from_retained_slice(&arguments));

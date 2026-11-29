@@ -3,8 +3,8 @@
 
 use std::cell::{Cell, OnceCell};
 
-use blankr_core::{DocumentKind, editing, text::flatten_line_breaks};
-use blankr_ui::mac::{mtm, ns, rect};
+use blankr_core::{DocumentKind, text::flatten_line_breaks};
+use blankr_ui::mac::{mtm, ns, rect, toggle_checkbox_at};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
@@ -12,9 +12,8 @@ use objc2_app_kit::{
     NSEvent, NSPasteboard, NSPasteboardTypeString, NSScrollView, NSTextContainer, NSTextInputClient, NSTextView, NSView,
     NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification,
 };
-use objc2_foundation::{NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize};
+use objc2_foundation::{NSNotificationCenter, NSPoint, NSRect, NSSize};
 
-use super::formatting::apply_edit;
 use super::ruler::Ruler;
 
 pub struct Ivars {
@@ -51,7 +50,7 @@ define_class!(
         fn mouse_down(&self, event: &NSEvent) {
             if event.clickCount() == 1 && self.ivars().kind.get() == DocumentKind::Note {
                 let point = self.convertPoint_fromView(event.locationInWindow(), None);
-                if self.toggle_checkbox_at(point) {
+                if toggle_checkbox_at(self, point) {
                     return;
                 }
             }
@@ -232,27 +231,6 @@ impl TextView {
                 self.insertText_replacementRange(&text, self.selectedRange());
             }
         }
-    }
-
-    fn toggle_checkbox_at(&self, point: NSPoint) -> bool {
-        let index = self.characterIndexForInsertionAtPoint(point);
-        let text = self.string();
-        for i in [Some(index), index.checked_sub(1)].into_iter().flatten() {
-            if i >= text.length() {
-                continue;
-            }
-            let found = text.substringWithRange(NSRange::new(i, 1)).to_string();
-            let Some(other) = found.chars().next().and_then(editing::toggled_box) else { continue };
-            let selection = self.selectedRange();
-            // SAFETY: attributes of an index inside the storage.
-            let Some(storage) = (unsafe { self.textStorage() }) else { return false };
-            // The box keeps the style it had.
-            let style = unsafe { storage.attributesAtIndex_effectiveRange(i, std::ptr::null_mut()) };
-            unsafe { self.setTypingAttributes(&style) };
-            apply_edit(self, &editing::Edit { start: i, len: 1, insert: other.to_string(), caret: selection.location });
-            return true;
-        }
-        false
     }
 }
 

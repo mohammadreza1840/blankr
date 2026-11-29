@@ -41,7 +41,7 @@ pub const MAX_ITEM_BYTES: usize = 20_000_000;
 const MAX_TITLE_CHARS: usize = 500;
 const MAX_SEARCH_CHARS: usize = 20_000;
 /// Letters offered as pin shortcuts. Those used by editing commands are left out.
-const PIN_LETTERS: &str = "bcdefghijklmnorstuxy";
+const PIN_LETTERS: &str = "bdefghijklmnorstuy";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -129,8 +129,8 @@ fn hash(clip: &Clip) -> [u8; 16] {
     };
     feed(&[clip.kind.code() as u8]);
     match clip.kind {
-        // Text is the same whichever formats came with it.
-        Kind::Text => feed(clip.text.as_bytes()),
+        // Text is the same whichever formats came with it, and a file list is its paths.
+        Kind::Text | Kind::Files => feed(clip.text.as_bytes()),
         _ => {
             if let Some((_, data)) = clip.contents.first() {
                 feed(data);
@@ -338,6 +338,16 @@ mod tests {
         assert_eq!(c.contents(a).unwrap().len(), 2, "the newest representations win");
         drop(c);
         assert_eq!(Clipboard::open(&dir).unwrap().list(Sort::LastCopied).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn tells_file_selections_apart() {
+        let mut c = Clipboard::open(&temp_dir("files")).unwrap();
+        let files = |paths: &str| Clip { kind: Kind::Files, ..text(paths) };
+        let one = c.add(&files("/a"), 1).unwrap();
+        let mut two = files("/a\n/b");
+        two.contents = files("/a").contents;
+        assert_ne!(c.add(&two, 2).unwrap(), one, "same first file, different selection");
     }
 
     #[test]
