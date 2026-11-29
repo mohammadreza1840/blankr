@@ -1,14 +1,17 @@
 //! The Windows tray panel: starting up and keeping to one copy.
 
 mod app;
+mod area;
 mod clipboard;
 mod dismiss;
 mod history;
 mod hotkeys;
+mod indicator;
 mod monitor;
 mod notes;
 mod other;
 mod page;
+mod recorder;
 mod settings;
 mod slider;
 mod system;

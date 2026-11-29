@@ -10,7 +10,8 @@ pub const DISPLAY: &str = "Display";
 pub const RECORD: &str = "Record";
 pub const SELECT_AREA: &str = "Select area";
 /// Over the dimmed screen while an area is dragged.
-pub const DRAG_HINT: &str = "Drag to choose an area. Press Return to record, Esc to cancel.";
+pub const DRAG_HINT_MAC: &str = "Drag to choose an area. Press Return to record, Esc to cancel.";
+pub const DRAG_HINT_WINDOWS: &str = "Drag to choose an area. Press Enter to record, Esc to cancel.";
 pub const CANCEL: &str = "Cancel";
 /// Under the Record button.
 pub const ABOUT: &str = "Saves an MP4 to your Desktop, up to 1440p, without sound.";

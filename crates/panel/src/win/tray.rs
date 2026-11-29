@@ -3,13 +3,16 @@
 use std::cell::OnceCell;
 
 use blankr_ui::win::windows::Win32::Foundation::{HWND, POINT, RECT};
+use blankr_ui::win::windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
+};
 use blankr_ui::win::windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICON_VERSION_4,
     NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW,
-    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, WM_APP,
+    CreateIconIndirect, GetSystemMetrics, HICON, ICONINFO, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW,
+    LoadImageW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, WM_APP,
 };
 use blankr_ui::win::windows::core::{PCWSTR, w};
 use blankr_ui::win::{after, instance};
@@ -21,10 +24,73 @@ pub const SELECT: u32 = 0x0400;
 pub const KEY_SELECT: u32 = 0x0401;
 const ID: u32 = 1;
 
+/// What the icon shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    App,
+    Recording,
+    Paused,
+}
+
 /// Sent to every window when the taskbar is created again (after Explorer restarts).
 pub fn taskbar_created() -> u32 {
     // SAFETY: registering returns the same number each time.
     unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
+}
+
+/// A round dot of one color, at the tray's size.
+fn dot_icon((red, green, blue): (u32, u32, u32)) -> HICON {
+    // SAFETY: the bitmap is as large as the loop writes; both bitmaps are copied into
+    // the icon and deleted here.
+    unsafe {
+        let side = GetSystemMetrics(SM_CXSMICON).max(16);
+        let format = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: side,
+                biHeight: -side,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = std::ptr::null_mut();
+        let Ok(color) = CreateDIBSection(None, &format, DIB_RGB_COLORS, &mut pixels, None, 0) else {
+            return app_icon();
+        };
+        let middle = f64::from(side) / 2.0;
+        for y in 0..side {
+            for x in 0..side {
+                let distance = (f64::from(x) + 0.5 - middle).hypot(f64::from(y) + 0.5 - middle);
+                // Soft at the rim.
+                let cover = (middle * 0.82 - distance + 0.5).clamp(0.0, 1.0);
+                let alpha = (cover * 255.0).round() as u32;
+                let pixel = (alpha << 24) | (red << 16) | (green << 8) | blue;
+                pixels.cast::<u32>().add((y * side + x) as usize).write(pixel);
+            }
+        }
+        let mask = CreateBitmap(side, side, 1, 1, None);
+        let parts = ICONINFO { fIcon: true.into(), hbmMask: mask, hbmColor: color, ..Default::default() };
+        let icon = CreateIconIndirect(&parts);
+        let _ = DeleteObject(mask.into());
+        let _ = DeleteObject(color.into());
+        icon.unwrap_or_else(|_| app_icon())
+    }
+}
+
+fn icon(mark: Mark) -> HICON {
+    thread_local! {
+        static RECORDING: OnceCell<isize> = const { OnceCell::new() };
+        static PAUSED: OnceCell<isize> = const { OnceCell::new() };
+    }
+    let (kept, color) = match mark {
+        Mark::App => return app_icon(),
+        Mark::Recording => (&RECORDING, (0xE5, 0x48, 0x4D)),
+        Mark::Paused => (&PAUSED, (0xE8, 0x87, 0x1E)),
+    };
+    HICON(kept.with(|icon| *icon.get_or_init(|| dot_icon(color).0 as isize)) as *mut _)
 }
 
 /// The application's own icon, at the size the tray wants.
@@ -58,11 +124,11 @@ fn data(window: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: ID, ..Default::default() }
 }
 
-fn described(window: HWND, tip: &str) -> NOTIFYICONDATAW {
+fn described(window: HWND, tip: &str, mark: Mark) -> NOTIFYICONDATAW {
     let mut data = data(window);
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = MESSAGE;
-    data.hIcon = app_icon();
+    data.hIcon = icon(mark);
     let length = data.szTip.len() - 1;
     for (slot, unit) in data.szTip.iter_mut().zip(tip.encode_utf16().take(length)) {
         *slot = unit;
@@ -71,8 +137,8 @@ fn described(window: HWND, tip: &str) -> NOTIFYICONDATAW {
 }
 
 /// Adds the icon. The taskbar may not be ready just after signing in, so it tries again.
-pub fn add(window: HWND, tip: String, attempts: u32) {
-    let icon = described(window, &tip);
+pub fn add(window: HWND, tip: String, mark: Mark, attempts: u32) {
+    let icon = described(window, &tip, mark);
     // SAFETY: a filled-in structure.
     unsafe {
         if Shell_NotifyIconW(NIM_ADD, &icon).as_bool() {
@@ -80,15 +146,15 @@ pub fn add(window: HWND, tip: String, attempts: u32) {
             version.Anonymous.uVersion = NOTIFYICON_VERSION_4;
             let _ = Shell_NotifyIconW(NIM_SETVERSION, &version);
         } else if attempts > 0 {
-            after(2.0, move || add(window, tip, attempts - 1));
+            after(2.0, move || add(window, tip, mark, attempts - 1));
         }
     }
 }
 
-pub fn update(window: HWND, tip: &str) {
+pub fn update(window: HWND, tip: &str, mark: Mark) {
     // SAFETY: a filled-in structure.
     unsafe {
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &described(window, tip));
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &described(window, tip, mark));
     }
 }
 

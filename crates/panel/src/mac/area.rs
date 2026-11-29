@@ -206,7 +206,7 @@ impl Selection {
         NSRectFillUsingOperation(bounds, NSCompositingOperation::Copy);
         let area = self.selected();
         if area.size.width < 1.0 || area.size.height < 1.0 {
-            caption(text::DRAG_HINT, NSPoint::new(bounds.size.width / 2.0, 80.0));
+            caption(text::DRAG_HINT_MAC, NSPoint::new(bounds.size.width / 2.0, 80.0));
             return;
         }
         // Not quite clear, so that the pointer keeps belonging to this window.

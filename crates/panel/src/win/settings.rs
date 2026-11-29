@@ -98,7 +98,7 @@ fn dropdown<T: Copy + PartialEq + 'static>(
     command: fn(T) -> Command,
 ) {
     row_title(c, title);
-    let names = choices.iter().map(|(_, name)| *name).collect();
+    let names = choices.iter().map(|(_, name)| (*name).to_owned()).collect();
     let selected = choices.iter().position(|(v, _)| *v == current).unwrap_or(0);
     let width = c.width() - 2.0 * LEFT - 160.0;
     let menu = Dropdown { name: title, choices: names, selected, wash: plain };

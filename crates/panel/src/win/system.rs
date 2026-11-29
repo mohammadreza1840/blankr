@@ -2,6 +2,8 @@
 //! programs, finding out what a program is called, and opening the editor or Settings.
 
 use std::cell::Cell;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 use blankr_ui::product;
@@ -303,6 +305,17 @@ pub fn paste() {
 }
 
 // Opening things
+
+/// Opens a file's folder in Explorer with the file selected.
+pub fn reveal(path: &Path) {
+    // Explorer reads its own command line, so the quotes are placed by hand. File names
+    // can't contain them.
+    let selected = format!("/select,\"{}\"", path.display());
+    if let Err(error) = Command::new("explorer.exe").raw_arg(selected).spawn() {
+        eprintln!("{}: opening the folder failed: {error}", product().name);
+        beep();
+    }
+}
 
 /// The editor is installed beside this helper.
 pub fn open_editor() {

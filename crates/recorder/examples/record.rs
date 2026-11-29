@@ -5,6 +5,9 @@
 //! record <folder> area       the same for a 640 × 360 part of it
 //! record <folder> die        starts recording, then dies without saving
 //! record <folder> recover    saves what `die` left behind
+//! record <video> describe    prints "width height seconds"
+//! record <video> pixel <seconds> <x> <y>
+//!                            prints "red,green,blue" there (Windows test builds)
 //! ```
 //!
 //! Videos go to `<folder>/Desktop`. Exits with 0 on success, 2 if this program may
@@ -38,12 +41,44 @@ fn check(video: &Path, size: (u32, u32), seconds: std::ops::Range<f64>) {
     }
 }
 
+/// Windows reports screens in their real pixels only to programs that ask.
+#[cfg(windows)]
+fn real_pixels() {
+    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+    // SAFETY: a setting of this program, made before anything else.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+#[cfg(all(windows, feature = "test-hooks"))]
+fn pixel(video: &Path, mut numbers: impl Iterator<Item = String>) {
+    let mut next = || numbers.next().and_then(|n| n.parse::<f64>().ok());
+    let (Some(seconds), Some(x), Some(y)) = (next(), next(), next()) else {
+        fail("usage: record <video> pixel <seconds> <x> <y>".into())
+    };
+    let color = blankr_recorder::pixel_at(video, seconds, x, y);
+    let Some((red, green, blue)) = color else { fail("the video can't be read".into()) };
+    println!("{red},{green},{blue}");
+}
+
 fn main() {
+    #[cfg(windows)]
+    real_pixels();
     let mut arguments = std::env::args().skip(1);
     let (Some(folder), Some(what)) = (arguments.next(), arguments.next()) else {
         fail("usage: record <folder> screen|area|die|recover".into())
     };
     let folder = std::path::PathBuf::from(folder);
+    if what == "describe" {
+        let Some((width, height, seconds)) = describe(&folder) else { fail("the video can't be read".into()) };
+        println!("{width} {height} {seconds:.2}");
+        return;
+    }
+    #[cfg(all(windows, feature = "test-hooks"))]
+    if what == "pixel" {
+        return pixel(&folder, arguments);
+    }
     let (work, desktop) = (work_folder(&folder), folder.join("Desktop"));
     std::fs::create_dir_all(&desktop).unwrap_or_else(|e| fail(e.to_string()));
 

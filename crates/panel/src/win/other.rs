@@ -69,7 +69,7 @@ fn fill(c: &mut Column, app: &App) {
                 }
                 Control::Choice { title, choices, .. } => {
                     c.text_at(title, left, c.y + 4.0, 100.0, Style::new(12.0, themed(TEXT), wash));
-                    let names = choices.iter().map(|(_, name)| *name).collect();
+                    let names = choices.iter().map(|(_, name)| (*name).to_owned()).collect();
                     let selected = choices.iter().position(|(v, _)| *v == value).unwrap_or(0);
                     let menu = Dropdown { name: title, choices: names, selected, wash: card_color };
                     c.dropdown(menu, left + 104.0, 140.0, move |index| {

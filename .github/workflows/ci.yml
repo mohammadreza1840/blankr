@@ -49,8 +49,12 @@ jobs:
       - run: cargo test --workspace --locked
       - name: Build the test copy
         run: cargo build --locked --features blankr-editor/test-hooks,blankr-panel/test-hooks
+      - name: Build the recorder's test tool
+        run: cargo build --locked -p blankr-recorder --example record --features test-hooks
       - name: Drive the app
-        run: pwsh scripts/test-windows.ps1 -Binaries target/debug -Output test-results
+        run: >
+          pwsh scripts/test-windows.ps1 -Binaries target/debug -Output test-results
+          -RecorderTool target/debug/examples/record.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:

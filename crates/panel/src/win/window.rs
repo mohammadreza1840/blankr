@@ -30,10 +30,11 @@ pub const HEADER: f64 = 44.0;
 const MARGIN: f64 = 8.0;
 
 /// The tabs in order: what each is called, its symbol and its page.
-const TABS: [(&str, &str, Page); 4] = [
+const TABS: [(&str, &str, Page); 5] = [
     ("Quick Notes", "\u{E70B}", Page::Notes),
     ("Clipboard History", "\u{E77F}", Page::Clipboard),
     ("System Monitor", "\u{E9D9}", Page::System),
+    (blankr_recorder::text::TAB, "\u{E714}", Page::Recorder),
     ("Other", "\u{E71D}", Page::Other),
 ];
 const TAB_WIDTH: f64 = 44.0;
@@ -47,7 +48,7 @@ struct Header {
 pub struct PanelWindow {
     pub hwnd: HWND,
     header: Surface,
-    tabs: [Button; 4],
+    tabs: [Button; 5],
     gear: Button,
     state: Rc<Header>,
 }
@@ -83,6 +84,11 @@ impl PanelWindow {
                 // All of the window is the panel's own to draw, and none of it resizes.
                 WM_NCCALCSIZE => Some(LRESULT(0)),
                 WM_NCHITTEST => Some(LRESULT(HTCLIENT as isize)),
+                // A menu of the panel's, which a recording leaves out too.
+                WM_ENTERIDLE => {
+                    super::recorder::menu_opened(wparam, lparam);
+                    None
+                }
                 WM_CLOSE => {
                     super::with(|app| app.hide());
                     Some(LRESULT(0))

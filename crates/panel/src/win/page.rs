@@ -384,7 +384,7 @@ pub struct Tick<'a> {
 /// What a button that opens a list of choices shows.
 pub struct Dropdown<'a> {
     pub name: &'a str,
-    pub choices: Vec<&'static str>,
+    pub choices: Vec<String>,
     pub selected: usize,
     pub wash: fn() -> Rgba,
 }
@@ -425,8 +425,17 @@ impl Column {
 
     /// Wrapped text at a position; returns its height in design units.
     pub fn text_at(&mut self, content: &str, x: f64, y: f64, width: f64, style: Style) -> (HWND, f64) {
+        self.aligned(content, (x, y, width), style, Align::Left)
+    }
+
+    /// The same, centred in its width.
+    pub fn centered(&mut self, content: &str, x: f64, y: f64, width: f64, style: Style) -> (HWND, f64) {
+        self.aligned(content, (x, y, width), style, Align::Center)
+    }
+
+    fn aligned(&mut self, content: &str, (x, y, width): (f64, f64, f64), style: Style, align: Align) -> (HWND, f64) {
         let style = Style { size: style.size * self.scale, ..style };
-        let control = text(self.view.hwnd, content, style, Align::Left);
+        let control = text(self.view.hwnd, content, style, align);
         let height = text_height(content, &style.font(), f64::from(self.px(width))) / self.scale;
         self.place(control, x, y, width, height + 1.0);
         (control, height)
@@ -519,14 +528,14 @@ impl Column {
     pub fn dropdown(&mut self, menu: Dropdown, x: f64, width: f64, action: impl Fn(usize) + 'static) {
         let scale = self.scale;
         let Dropdown { name, choices, selected, wash } = menu;
-        let current = choices.get(selected).copied().unwrap_or("");
+        let current = choices.get(selected).cloned().unwrap_or_default();
         let button = Button::new(self.view.hwnd, &format!("{name}: {current}"), move |canvas, state| {
             let font = Font::ui(12.0 * scale);
             let empty = Label { text: "", font, color: themed(TEXT), prominent: true, scale };
             paint_label(canvas, state, wash(), empty);
             let pad = (10.0 * scale) as i32;
             let area = RECT { left: pad, right: canvas.width - 3 * pad, ..canvas.bounds() };
-            canvas.text(current, area, &Font::ui(12.0 * scale), themed(TEXT), Align::Left);
+            canvas.text(&current, area, &Font::ui(12.0 * scale), themed(TEXT), Align::Left);
             let arrow = RECT { left: canvas.width - 3 * pad, ..canvas.bounds() };
             let tint = ink(themed(TERTIARY_TEXT));
             canvas.text("\u{E70D}", arrow, &icon_font(9.0 * scale), tint, Align::Center);

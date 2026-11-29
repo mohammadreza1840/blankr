@@ -7,6 +7,8 @@
 #   cargo build --features blankr-editor/test-hooks,blankr-panel/test-hooks
 #   pwsh scripts/test-windows.ps1 -Binaries target\debug -Output test-results
 #
+# The screen is recorded to a Desktop folder of the test's own.
+#
 # buddi, the panel as a product of its own, is tested by the same script:
 #
 #   pwsh scripts/test-windows.ps1 -PanelOnly -PanelExecutable target\debug\buddi.exe `
@@ -22,7 +24,10 @@ param(
     [string] $ProductId = "com.blankr.app",
     [string] $ProductName = "blankr.",
     # The product's folder under %APPDATA%, which a test copy must leave alone.
-    [string] $DataFolder = "Blankr"
+    [string] $DataFolder = "Blankr",
+    # blankr-recorder's `record` example built with test-hooks; with it the pictures in
+    # recordings are checked too.
+    [string] $RecorderTool
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -520,6 +525,68 @@ function Measure-Idle($process, [string] $what) {
 
 function Settings { Get-Content (Join-Path $data "settings.json") -Raw | ConvertFrom-Json }
 
+# Screen recordings
+
+$desktopFolder = Join-Path $work "Desktop"
+function Videos { @(Get-ChildItem $desktopFolder -Filter "*.mp4" | ForEach-Object { $_.FullName }) }
+
+# Waits for one video that was not there before.
+function New-Video($before) {
+    $found = Wait-For { @(Videos | Where-Object { $_ -notin $before }).Count -gt 0 } 45
+    if ($found) { Videos | Where-Object { $_ -notin $before } | Select-Object -First 1 }
+}
+
+function Video-Facts([string] $video) {
+    if ($RecorderTool) {
+        $parts = (& $RecorderTool $video describe) -split " "
+        return [pscustomobject]@{ Width = [int]$parts[0]; Height = [int]$parts[1]; Seconds = [double]$parts[2] }
+    }
+    $folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $video))
+    $item = $folder.ParseName((Split-Path -Leaf $video))
+    [pscustomobject]@{
+        Width = [int]$item.ExtendedProperty("System.Video.FrameWidth")
+        Height = [int]$item.ExtendedProperty("System.Video.FrameHeight")
+        Seconds = [double]$item.ExtendedProperty("System.Media.Duration") / 1e7
+    }
+}
+
+# The size a recording of this many pixels should have: at most 1440p, never enlarged.
+function Video-Size([int] $width, [int] $height) {
+    $scale = [math]::Min(1.0, [math]::Min(1440 / [math]::Min($width, $height), 4096 / [math]::Max($width, $height)))
+    foreach ($side in $width, $height) {
+        $scaled = [int][math]::Round($side * $scale, [MidpointRounding]::AwayFromZero)
+        $scaled - ($scaled % 2)
+    }
+}
+
+# "red", "blue" or the numbers, at a place in a video given as fractions of its size.
+function Frame-Color([string] $video, [double] $at, [double] $x, [double] $y) {
+    $seen = & $RecorderTool $video pixel $at $x $y
+    $red, $green, $blue = @($seen -split "," | ForEach-Object { [int]$_ })
+    if ($red -gt 170 -and $green -lt 90 -and $blue -lt 90) { return "red" }
+    if ($blue -gt 170 -and $red -lt 90 -and $green -lt 90) { return "blue" }
+    "$seen"
+}
+
+# The whole screen red above its middle and blue below, in front of everything.
+function Open-Halves {
+    $form = [System.Windows.Forms.Form]::new()
+    $form.FormBorderStyle = "None"
+    $form.StartPosition = "Manual"
+    $form.ShowInTaskbar = $false
+    $form.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $form.BackColor = [System.Drawing.Color]::Blue
+    $top = [System.Windows.Forms.Panel]::new()
+    $top.BackColor = [System.Drawing.Color]::Red
+    $top.SetBounds(0, 0, $form.Width, [int]($form.Height / 2))
+    $form.Controls.Add($top)
+    $form.Show()
+    Rest 0.3
+    Raise $form.Handle
+    Rest 0.5
+    $form
+}
+
 $panel = $null; $editor = $null; $pretend = [IntPtr]::Zero
 New-Item $personalize -ErrorAction SilentlyContinue | Out-Null
 $themeBefore = Personal "AppsUseLightTheme"
@@ -673,9 +740,9 @@ try {
     try {
         Write-Host "Tabs and System Monitor"
         Panel-Send "showPanel" "notes"
-        $tabNames = "Quick Notes", "Clipboard History", "System Monitor", "Other"
+        $tabNames = "Quick Notes", "Clipboard History", "System Monitor", "Screen Recorder", "Other"
         $tabs = @(foreach ($name in $tabNames) { Button-Named $window $name })
-        Check ($tabs.Count -eq 4) "the panel has four tabs"
+        Check ($tabs.Count -eq 5) "the panel has five tabs"
         $lefts = @($tabs | ForEach-Object { $_.Area.Left })
         Check (($lefts -join ",") -eq (($lefts | Sort-Object) -join ",")) "in order: $($tabNames -join ', ')"
         foreach ($theme in "dark", "light") {
@@ -696,6 +763,8 @@ try {
                 Rest 0.5
                 Window-Shot $window "panel-tab-system-$theme-end"
             }
+            Press $window "Screen Recorder"
+            Window-Shot $window "panel-tab-recorder-$theme"
             Press $window "Other"
             Window-Shot $window "panel-tab-other-$theme"
         }
@@ -830,6 +899,123 @@ try {
         }
     } catch { Stopped "Closing on a click by the clock" $_ }
 
+    $halves = $null
+    try {
+        Write-Host "Screen Recorder"
+        $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        Panel-Send "showPanel" "recorder"
+        Check ([bool](Button-Named $window "Entire screen, selected")) "the entire screen is chosen to begin with"
+        Check ([bool](Button-Named $window "Record")) "there is a Record button"
+        $halves = Open-Halves
+        $before = Videos
+        $whole = [System.Diagnostics.Stopwatch]::StartNew()
+        Press $window "Record"
+        Check (Wait-For { [Native]::Shown("Blankr.Indicator") -ne [IntPtr]::Zero } 15) `
+            "a recording indicator appears"
+        $indicator = [Native]::Shown("Blankr.Indicator")
+        Check (-not [Native]::IsWindowVisible($window)) "the panel steps aside when recording starts"
+        # Both are put where the recording would see them if they were not left out.
+        Raise $indicator
+        Panel-Send "showPanel" "recorder"
+        Raise $window
+        $bar = Window-Area $indicator
+        $open = Window-Area $window
+        Rest 3
+        Check ([bool](Button-Named $window "Pause") -and [bool](Button-Named $window "Stop")) `
+            "the tab offers Pause and Stop while recording"
+        $paused = [System.Diagnostics.Stopwatch]::StartNew()
+        Press $indicator "Pause"
+        Check ([bool](Button-Named $indicator "Resume")) "pausing turns Pause into Resume"
+        Rest 2
+        $paused.Stop()
+        Press $indicator "Resume"
+        Check ([bool](Button-Named $indicator "Pause")) "and resuming turns it back"
+        Rest 1.5
+        $whole.Stop()
+        Press $indicator "Stop"
+        $video = New-Video $before
+        Check ([bool]$video) "stopping saves a video to the Desktop"
+        Check (Wait-For { [Native]::Shown("Blankr.Indicator") -eq [IntPtr]::Zero } 10) "the indicator goes away"
+        Check (Wait-For { [bool](Button-Named $window "Show in folder") } 10) "the panel says where it was saved"
+        Window-Shot $window "panel-recorder-saved"
+        if ($video) {
+            $pattern = "^" + [regex]::Escape($ProductName) + " recording \d{4}-\d\d-\d\d at \d\d\.\d\d\.\d\d( \d+)?\.mp4$"
+            Check ((Split-Path -Leaf $video) -cmatch $pattern) "it is named by date and time ($(Split-Path -Leaf $video))"
+            $facts = Video-Facts $video
+            $size = Video-Size $screen.Width $screen.Height
+            Check ($facts.Width -eq $size[0] -and $facts.Height -eq $size[1]) `
+                "it is $($size[0]) x $($size[1]) (it is $($facts.Width) x $($facts.Height))"
+            $expected = $whole.Elapsed.TotalSeconds - $paused.Elapsed.TotalSeconds
+            Check ($facts.Seconds -gt $expected - 2.5 -and $facts.Seconds -lt $expected + 0.7) `
+                "the pause is left out ($($facts.Seconds) s of about $([math]::Round($expected, 1)) s)"
+            $measurements.Add("Recording: $((Get-Item $video).Length) bytes for $($facts.Seconds) s")
+            if ($RecorderTool) {
+                $seen = Frame-Color $video 2 0.03 0.03
+                Check ($seen -eq "red") "the top of the screen is at the top of the video ($seen)"
+                $seen = Frame-Color $video 2 0.03 0.97
+                Check ($seen -eq "blue") "and the bottom at the bottom ($seen)"
+                $x = ($bar.X + $bar.Width * 0.12) / $screen.Width
+                $y = ($bar.Y + $bar.Height / 2) / $screen.Height
+                $seen = Frame-Color $video 2 $x $y
+                Check ($seen -eq "red") "the recording indicator is not in the video ($seen)"
+                $x = ($open.X + $open.Width / 2) / $screen.Width
+                $y = ($open.Y + $open.Height * 0.85) / $screen.Height
+                $behind = if ($y -lt 0.5) { "red" } else { "blue" }
+                $seen = Frame-Color $video 2 $x $y
+                Check ($seen -eq $behind) "the panel is not in the video ($seen, behind it $behind)"
+            }
+        }
+        $unfinished = @(Get-ChildItem (Join-Path $data "Recordings in progress") -ErrorAction SilentlyContinue)
+        Check ($unfinished.Count -eq 0) "nothing unfinished is left behind"
+
+        Panel-Send "testCapture" "mode:area"
+        Panel-Send "showPanel" "recorder"
+        Check ([bool](Button-Named $window "Selected area, selected")) "an area can be chosen instead"
+        Press $window "Select area"
+        $picker = [Native]::Shown("Blankr.Area")
+        Check ($picker -ne [IntPtr]::Zero) "the screen is covered to choose an area"
+        [Native]::PostMessage($picker, 0x0100, [IntPtr]0x1B, [IntPtr]1) | Out-Null   # Escape
+        Check (Wait-For { [Native]::Shown("Blankr.Area") -eq [IntPtr]::Zero } 5) "Escape cancels"
+        Check (Wait-For { [Native]::IsWindowVisible($window) } 5) "and the panel comes back"
+        Press $window "Select area"
+        $picker = [Native]::Shown("Blankr.Area")
+        Panel-Send "testCapture" "drag:100,100,740,460"
+        Panel-Send "testCapture" "visible"
+        $choices = [Native]::Shown("Blankr.AreaBar")
+        Check ($choices -ne [IntPtr]::Zero) "a chosen area offers Record and Cancel"
+        Raise $picker
+        Raise $choices
+        Rest 0.5
+        Screenshot "recorder-area"
+        Check ([Native]::ClassAt(420, 280) -eq "Blankr.Area") "clicks inside the area stay with the picker"
+        $before = Videos
+        Press $choices "Record"
+        Check (Wait-For { [Native]::Shown("Blankr.Indicator") -ne [IntPtr]::Zero } 15) "the area is recorded"
+        $indicator = [Native]::Shown("Blankr.Indicator")
+        Check ([Native]::Shown("Blankr.Area") -eq [IntPtr]::Zero) "the picker is gone"
+        Rest 2.5
+        Panel-Send "testCapture" "visible"
+        Raise $indicator
+        Rest 0.5
+        Screenshot "recorder-indicator"
+        Press $indicator "Stop"
+        $video = New-Video $before
+        Check ([bool]$video) "and saved"
+        if ($video) {
+            $facts = Video-Facts $video
+            Check ($facts.Width -eq 640 -and $facts.Height -eq 360) `
+                "at the area's size (it is $($facts.Width) x $($facts.Height))"
+            if ($RecorderTool) {
+                $top = Frame-Color $video 1 0.5 0.05
+                $bottom = Frame-Color $video 1 0.5 0.95
+                $wanted = if (100 + 0.95 * 360 -gt $screen.Height / 2) { "blue" } else { "red" }
+                Check ($top -eq "red" -and $bottom -eq $wanted) "with that part of the screen ($top over $bottom)"
+            }
+        }
+        Panel-Send "testCapture" "mode:whole"
+    } catch { Stopped "Screen Recorder" $_ }
+    if ($halves) { $halves.Close(); $halves.Dispose() }
+
     try {
         Write-Host "Idle, quitting and starting again"
         Panel-Send "showPanel" "other"
@@ -854,6 +1040,47 @@ try {
         Panel-Send "quitPanel" "update"
         Check ($panel.WaitForExit(10000)) "and quits again"
     } catch { Stopped "Starting again" $_ }
+
+    $halves = $null
+    try {
+        Write-Host "Recording through quitting and crashes"
+        $halves = Open-Halves
+        $panel = Start-Program $panelProgram @("--show", "recorder") "panel-recording"
+        Check (Wait-For { (Panel-Window) -ne [IntPtr]::Zero }) "the helper starts"
+        Rest 1
+        $before = Videos
+        Panel-Send "testCapture" "record"
+        Rest 3
+        Panel-Send "quitPanel" "update"
+        Check ($panel.WaitForExit(60000)) "the helper quits while recording"
+        Check ($panel.ExitCode -eq 0) "cleanly"
+        $video = New-Video $before
+        Check ([bool]$video) "and saves the recording first"
+        if ($video) { Check ((Video-Facts $video).Seconds -gt 2) "all of it" }
+
+        $panel = Start-Program $panelProgram @("--show", "recorder") "panel-crash"
+        Check (Wait-For { (Panel-Window) -ne [IntPtr]::Zero }) "the helper starts"
+        Rest 1
+        $before = Videos
+        Panel-Send "testCapture" "record"
+        Rest 8
+        Stop-Process -Id $panel.Id -Force
+        $panel.WaitForExit(10000) | Out-Null
+        Check (@(Videos | Where-Object { $_ -notin $before }).Count -eq 0) "a killed recording is not on the Desktop yet"
+        $panel = Start-Program $panelProgram @("--show", "recorder") "panel-recover"
+        $video = New-Video $before
+        Check ([bool]$video) "the next start saves what had been recorded"
+        if ($video) {
+            $facts = Video-Facts $video
+            Check ($facts.Seconds -gt 2) "most of it survived ($($facts.Seconds) s of about 8 s)"
+        }
+        $window = Panel-Window
+        Check (Wait-For { [bool](Button-Named (Panel-Window) "Show in folder") } 10) "and says so"
+        Window-Shot (Panel-Window) "panel-recorder-recovered"
+        Panel-Send "quitPanel" "update"
+        Check ($panel.WaitForExit(10000)) "and quits"
+    } catch { Stopped "Recording through quitting and crashes" $_ }
+    if ($halves) { $halves.Close(); $halves.Dispose() }
 
     if (-not $PanelOnly) {
         $markdown = Join-Path $work "readme.md"

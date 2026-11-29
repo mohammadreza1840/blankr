@@ -82,11 +82,11 @@ pub fn describe(video: &Path) -> Option<(u32, u32, f64)> {
     }
 }
 
-/// The colour, as red, green and blue, at a place in the video's first picture, given as
-/// fractions of its width and height. For tests, which check that what was on screen is
-/// in the video, the right way up.
+/// The colour, as red, green and blue, at a place in the picture shown `seconds` into a
+/// video; the place is given as fractions of its width and height. For tests, which
+/// check that what was on screen is in the video, the right way up.
 #[cfg(feature = "test-hooks")]
-pub fn pixel_at(video: &Path, x: f64, y: f64) -> Option<(u8, u8, u8)> {
+pub fn pixel_at(video: &Path, seconds: f64, x: f64, y: f64) -> Option<(u8, u8, u8)> {
     use windows::Win32::Media::MediaFoundation::{
         IMF2DBuffer, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MFCreateMediaType,
         MFMediaType_Video, MFVideoFormat_RGB32,
@@ -107,15 +107,27 @@ pub fn pixel_at(video: &Path, x: f64, y: f64) -> Option<(u8, u8, u8)> {
         reader.SetCurrentMediaType(VIDEO, None, &kind).ok()?;
         let size = reader.GetCurrentMediaType(VIDEO).ok()?.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
         let (width, height) = ((size >> 32) as u32, size as u32);
-        let mut sample = None;
-        for _ in 0..32 {
-            let mut flags = 0u32;
-            reader.ReadSample(VIDEO, 0, None, Some(&mut flags), None, Some(&mut sample)).ok()?;
-            if sample.is_some() || flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+        // The last picture that begins no later than the moment asked for.
+        let until = (seconds * 1e7) as i64;
+        let mut shown = None;
+        loop {
+            let (mut flags, mut at, mut sample) = (0u32, 0i64, None);
+            reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)).ok()?;
+            let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+            if let Some(sample) = sample {
+                if at > until && shown.is_some() {
+                    break;
+                }
+                shown = Some(sample);
+                if at > until {
+                    break;
+                }
+            }
+            if ended {
                 break;
             }
         }
-        let buffer = sample?.ConvertToContiguousBuffer().ok()?;
+        let buffer = shown?.ConvertToContiguousBuffer().ok()?;
         // Through the two-dimensional interface the first row is the top one.
         let picture: IMF2DBuffer = buffer.cast().ok()?;
         let (mut start, mut pitch) = (std::ptr::null_mut(), 0i32);
