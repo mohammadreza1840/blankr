@@ -534,7 +534,9 @@ mod tests {
     fn local_links_become_full_addresses() {
         let html = render("[a](other.md) [b](https://example.com) [c](#top) [d](mailto:x@example.com)");
         let linked = link_local_files(&html, Path::new("/notes"), |p| format!("file://{}", p.display()));
-        assert!(linked.contains("href=\"file:///notes/other.md\""), "{linked}");
+        // The separator between folder and file differs between platforms.
+        let other = format!("href=\"file://{}\"", Path::new("/notes").join("other.md").display());
+        assert!(linked.contains(&other), "{linked}");
         assert!(linked.contains("href=\"https://example.com\""));
         assert!(linked.contains("href=\"#top\""));
         assert!(linked.contains("href=\"mailto:x@example.com\""));

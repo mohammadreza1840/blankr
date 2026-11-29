@@ -25,3 +25,7 @@ block2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 serde_json.workspace = true
+
+# The icon and version details; the condition is about the computer doing the building.
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true

@@ -1,3 +1,7 @@
 # Link only the system libraries that are actually used, so the apps load less at launch.
 [target.'cfg(target_os = "macos")']
 rustflags = ["-C", "link-arg=-Wl,-dead_strip_dylibs"]
+
+# Windows programs carry the C runtime inside them, so nothing else has to be installed.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

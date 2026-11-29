@@ -32,6 +32,7 @@ dispatch2 = "0.3"
 windows = "0.62"
 windows-core = "0.62"
 webview2-com = "0.39"
+winresource = "0.1"
 
 # One profile for every release: small first, still fast.
 [profile.release]
