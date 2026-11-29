@@ -1,13 +1,13 @@
 # What is tested
 
-Status of each feature in the Rust version. Update this when something is verified.
+Status of each feature. Update this when something is verified.
 
 - **Unit** — covered by `cargo test` (runs on both platforms in CI).
 - **Mac** — exercised on a Mac with a separate test copy of the app.
 - **Win CI** — exercised by `scripts/test-windows.ps1` on a Windows build machine.
 - **Hands-on** — needs a person at a real computer; not yet done.
 
-## Carried over from the Swift app
+## The editor
 
 | Feature | Unit | Mac | Win CI | Hands-on still needed |
 |---|---|---|---|---|
@@ -21,9 +21,9 @@ Status of each feature in the Rust version. Update this when something is verifi
 | Line numbers, copy line breaks | ✓ | shown | | Both |
 | Light and dark follow the system, live | | ✓ (forced in the test copy) | ✓ (setting switched) | Changing the real Mac setting |
 | Open With, opening files from a second launch | ✓ | ✓ | ✓ | |
-| Reading the Swift app's saved session and preferences | ✓ | ✓ (on a copy of real data) | n/a | First launch of the installed app |
+| Reading version 1's saved session and preferences | ✓ | ✓ (on a copy of real data) | n/a | First launch of the installed app |
 
-## New in this version
+## The panel, appearance and installing
 
 | Feature | Unit | Mac | Win CI | Hands-on still needed |
 |---|---|---|---|---|

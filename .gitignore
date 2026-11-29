@@ -1,22 +1,17 @@
-# Xcode & Swift
-xcuserdata/
-*.xcuserstate
-*.xccheckout
-*.moved-aside
-DerivedData/
-
 # Rust
 target/
-
-# Local build cache (see scripts/build-release-dmg.sh)
-.build/
+# Downloaded libraries, kept with the project (see scripts/cargo-env.sh)
+.cargo-home/
 
 # macOS
 .DS_Store
 
-# Packaged releases (upload to GitHub Releases or your site; do not commit binaries)
+# Packaged releases (built into dist/ and published as GitHub Releases; never commit binaries)
 dist/
 *.dmg
+
+# A local copy of version 1 and its releases. Not part of the project.
+legacy/
 
 # Launch-video workspace (the finished video lives in docs/media/)
 brag-output/

@@ -28,21 +28,30 @@ Editor features stay in `crates/editor` and never reach buddi. The products have
 ## Checks
 
 ```bash
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+scripts/cargo.sh fmt --all --check
+scripts/cargo.sh clippy --workspace --all-targets -- -D warnings
+scripts/cargo.sh test --workspace
 BLANKR_TEST_HOOKS=1 BLANKR_BUNDLE_ID=com.blankr.test scripts/build-macos.sh   # test copy
 scripts/build-macos.sh --universal --dmg                                      # release
 ```
 
 Windows is built and driven by `.github/workflows/ci.yml` (`scripts/test-windows.ps1`). buddi runs the same script with its own parameters, so keep it able to test a panel on its own.
 
+## Releases
+
+Visitors download from GitHub Releases, and the owner's website links to the files directly. Follow [docs/releasing.md](docs/releasing.md):
+
+- Version in `Cargo.toml`, notes in `docs/release-notes/vX.Y.Z.md`, CI green on `main`, then push the tag `vX.Y.Z`. The workflow publishes and then verifies the downloads; the release is done when **Verify release** passes.
+- Never rename `blankr-macOS-universal.dmg`, `blankr-macOS.dmg`, `blankr-Windows-x64-Setup.exe` or `blankr-Windows-x64-portable.zip`: website links depend on them.
+- A change to shared code is finished only when both products are updated, tested and released: release here, move buddi's pin, release buddi. Editor-only changes release here alone.
+
 ## Safety
 
 - Test a Mac copy under a separate bundle id. Never change the system appearance, start a real event tap or keyboard hook, take focus or cover the user's work on their computer.
 - Test hooks (`test-hooks` feature) must never ship.
 - Never delete or overwrite people's notes, history or settings. Uninstallers keep them.
-- The old Swift and C# files (`Blankr/`, `Blankr.xcodeproj/`, `BlankrWindows/`, `project.yml`, `scripts/build-release-dmg.sh`, `.github/workflows/stable-dmg.yml`) stay until the owner confirms the Rust app works.
+- Keep downloads and build output inside the project folder (`scripts/cargo.sh`, not plain `cargo`, on macOS), and leave no copies, caches or test builds elsewhere on the computer.
+- This Rust code is the application. Work on `main`. Version 1 (Swift and C#) lives only in the Git history (tag `v1.5.1`). A `legacy/` folder, where present, is a local copy that Git ignores: **never delete anything in it without the owner's explicit approval**.
 
 ## More
 

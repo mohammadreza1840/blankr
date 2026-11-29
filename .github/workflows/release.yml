@@ -1,7 +1,9 @@
-# Pushing a tag such as v2.0.0 builds both platforms and publishes the GitHub Release.
-# The website links to the fixed names, so it always serves the newest build:
-#   releases/latest/download/blankr-macOS.dmg
-#   releases/latest/download/blankr-Windows-Setup.exe
+# Pushing a tag such as v2.0.0 builds both platforms, publishes the GitHub Release with the
+# notes in docs/release-notes/<tag>.md, then checks the published downloads.
+# The website links to the fixed names, so it always serves the newest release:
+#   releases/latest/download/blankr-macOS-universal.dmg
+#   releases/latest/download/blankr-Windows-x64-Setup.exe
+#   releases/latest/download/blankr-Windows-x64-portable.zip
 name: Release
 
 on:
@@ -12,7 +14,24 @@ permissions:
   contents: read
 
 jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches the version and has release notes
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml." >&2
+            exit 1
+          fi
+          test -s "docs/release-notes/$GITHUB_REF_NAME.md" || {
+            echo "docs/release-notes/$GITHUB_REF_NAME.md is missing." >&2
+            exit 1
+          }
+
   build:
+    needs: notes
     uses: ./.github/workflows/ci.yml
 
   publish:
@@ -22,13 +41,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Check the tag matches the version being built
-        run: |
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml." >&2
-            exit 1
-          fi
       - uses: actions/download-artifact@v4
         with:
           pattern: blankr-*
@@ -39,6 +51,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
+          # The name used before version 2, so that older download links keep working.
+          cp blankr-macOS-universal.dmg blankr-macOS.dmg
           sha256sum -- *.dmg *.exe *.zip > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "blankr. $GITHUB_REF_NAME" \
-            --generate-notes --verify-tag *.dmg *.exe *.zip SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" \
+            --title "blankr. ${GITHUB_REF_NAME#v}" \
+            --notes-file "../docs/release-notes/$GITHUB_REF_NAME.md" \
+            --verify-tag --latest *.dmg *.exe *.zip SHA256SUMS.txt
+
+  verify:
+    needs: publish
+    uses: ./.github/workflows/verify-release.yml
+    with:
+      tag: ${{ github.ref_name }}

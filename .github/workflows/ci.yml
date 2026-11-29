@@ -65,7 +65,7 @@ jobs:
       - name: Build the installer and portable zip
         run: pwsh scripts/build-windows.ps1
       - name: Install, update and uninstall
-        run: pwsh scripts/test-windows-installer.ps1 -Setup dist/blankr-Windows-Setup.exe
+        run: pwsh scripts/test-windows-installer.ps1 -Setup dist/blankr-Windows-x64-Setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: blankr-windows

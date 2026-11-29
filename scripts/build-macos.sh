@@ -11,6 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+. scripts/cargo-env.sh
 UNIVERSAL=0
 DMG=0
 for argument in "$@"; do
@@ -83,13 +84,19 @@ codesign --verify --deep --strict "$APP"
 echo "Built $APP ($VERSION)"
 
 if [[ $DMG == 1 ]]; then
+  # The processors the download runs on, as its name says.
+  case "$UNIVERSAL ${TARGETS[0]}" in
+    1*) ARCH=universal ;;
+    *aarch64*) ARCH=arm64 ;;
+    *) ARCH=x64 ;;
+  esac
   STAGE="$(mktemp -d)"
   trap 'rm -rf "$STAGE"' EXIT
   ditto "$APP" "$STAGE/blankr.app"
   ln -s /Applications "$STAGE/Applications"
-  IMAGE="$DIST/blankr-$VERSION-macOS.dmg"
+  IMAGE="$DIST/blankr-$VERSION-macOS-$ARCH.dmg"
   rm -f "$IMAGE"
   hdiutil create -quiet -volname "blankr." -srcfolder "$STAGE" -ov -format UDZO -imagekey zlib-level=9 "$IMAGE"
-  cp "$IMAGE" "$DIST/blankr-macOS.dmg"
+  cp "$IMAGE" "$DIST/blankr-macOS-$ARCH.dmg"
   ls -lh "$IMAGE"
 fi

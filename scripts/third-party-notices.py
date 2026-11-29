@@ -7,6 +7,7 @@ buddi, which shares this code, runs it on its own folder:
 """
 import argparse
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -15,6 +16,9 @@ OPTIONS.add_argument("--root", type=Path, default=Path(__file__).resolve().paren
 OPTIONS.add_argument("--name", default="blankr.")
 OPTIONS = OPTIONS.parse_args()
 ROOT = OPTIONS.root.resolve()
+# Downloads stay inside the project, as in scripts/cargo-env.sh.
+if "CI" not in os.environ:
+    os.environ.setdefault("CARGO_HOME", str(ROOT / ".cargo-home"))
 TARGETS = ("aarch64-apple-darwin", "x86_64-pc-windows-msvc")
 
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this

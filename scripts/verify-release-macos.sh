@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Checks the macOS download of a published release the way a visitor gets it:
+#   scripts/verify-release-macos.sh v2.0.0
+# On a build machine (CI) it also starts the downloaded app; elsewhere it only inspects it,
+# so that it never runs beside, or touches the data of, an installed copy.
+set -euo pipefail
+
+TAG="${1:?usage: scripts/verify-release-macos.sh vX.Y.Z}"
+VERSION="${TAG#v}"
+RELEASES="https://github.com/sabiqsabry/blankr/releases"
+WORK="$(mktemp -d)"
+MOUNT="$WORK/image"
+cleanup() {
+  hdiutil detach "$MOUNT" -quiet 2>/dev/null || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+fetch() { curl -fsSL --retry 5 --retry-delay 5 -o "$WORK/$1" "$RELEASES/download/$TAG/$1"; }
+
+fetch SHA256SUMS.txt
+for file in blankr-macOS-universal.dmg "blankr-$VERSION-macOS-universal.dmg" blankr-macOS.dmg; do
+  fetch "$file"
+  (cd "$WORK" && grep " $file\$" SHA256SUMS.txt | shasum -a 256 -c -)
+  curl -fsSIL --retry 5 -o /dev/null "$RELEASES/latest/download/$file" || fail "the latest link for $file"
+done
+
+hdiutil attach "$WORK/blankr-macOS-universal.dmg" -nobrowse -readonly -quiet -mountpoint "$MOUNT"
+[[ -L "$MOUNT/Applications" ]] || fail "the disk image has no shortcut to Applications"
+ditto "$MOUNT/blankr.app" "$WORK/blankr.app"
+APP="$WORK/blankr.app"
+PANEL="$APP/Contents/Library/LoginItems/blankr. panel.app"
+codesign --verify --deep --strict "$APP"
+[[ $(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist") == "$VERSION" ]] || fail "wrong version"
+[[ $(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist") == com.blankr.app ]] || fail "wrong app id"
+for program in "$APP/Contents/MacOS/blankr" "$PANEL/Contents/MacOS/blankr-panel"; do
+  processors="$(lipo -archs "$program")"
+  [[ $processors == *x86_64* && $processors == *arm64* ]] || fail "$program is only for $processors"
+  if grep -qa BLANKR_TEST_ "$program"; then fail "$program carries test hooks"; fi
+done
+echo "The download is complete, signed, version $VERSION, for Apple silicon and Intel."
+
+if [[ -n ${CI:-} ]]; then
+  "$APP/Contents/MacOS/blankr" &
+  editor=$!
+  "$PANEL/Contents/MacOS/blankr-panel" &
+  panel=$!
+  sleep 10
+  kill -0 "$editor" || fail "the editor stopped by itself"
+  kill -0 "$panel" || fail "the panel stopped by itself"
+  kill "$editor" "$panel"
+  echo "The editor and the panel run on this $(uname -m) Mac with macOS $(sw_vers -productVersion)."
+fi

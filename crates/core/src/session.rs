@@ -160,7 +160,7 @@ mod tests {
     use super::*;
     use crate::workspace::tests::temp_dir;
 
-    /// Exactly what the previous (Swift) version wrote.
+    /// Exactly what version 1 wrote.
     #[test]
     fn reads_sessions_from_earlier_versions() {
         let json = r#"{"tabs":[{"id":"9EF81AE2-1802-4508-9F50-19DA0B1F24AF","filePath":"\/Users\/x\/a.txt","ownsFile":true,"isDirty":false,"fileModificationDate":814101637.25,"isEditing":false,"wrapsLines":false},{"id":"3422429A-24D9-4AD8-82D6-A9513C1B3C8B","customTitle":"Plan","ownsFile":false,"isDirty":true}],"selectedTabId":"3422429A-24D9-4AD8-82D6-A9513C1B3C8B"}"#;

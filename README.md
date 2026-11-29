@@ -1,22 +1,29 @@
 # blankr.
 
-A minimal notes app for **macOS** and **Windows**: open it, write, close. Nothing else in the way. Written in Rust, using each system's own controls.
+A minimal notes app for **macOS** and **Windows**: open it, write, close. Nothing else in the way. Written in Rust, using each system's own controls, with no bundled browser and no account.
 
 [![blankr. launch video: type a note, close it and it's already on your Desktop; the formatting panel, code and Markdown viewing, and dark mode](docs/media/blankr-launch.gif)](docs/media/blankr-launch.mp4)
 
 <sub>▶ The 25-second launch video, playing silently above. [Watch it with sound (MP4)](docs/media/blankr-launch.mp4).</sub>
 
-## Download
+## Download and install
 
-| | |
+| Your computer | Download |
 |---|---|
-| macOS 13 or later (Apple silicon and Intel) | [blankr-macOS.dmg](https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-macOS.dmg) |
-| Windows 10 or 11 (64-bit) | [blankr-Windows-Setup.exe](https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-Windows-Setup.exe) |
-| Product page | [sabiq.dev/products](https://sabiq.dev/products) |
+| **Mac**, macOS 13 or later, Apple silicon or Intel | [blankr-macOS-universal.dmg](https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-macOS-universal.dmg) |
+| **Windows** 10 or 11, x64 (Arm PCs need Windows 11, which runs it by emulation) | [blankr-Windows-x64-Setup.exe](https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-Windows-x64-Setup.exe) |
+| Windows, without installing, x64 | [blankr-Windows-x64-portable.zip](https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-Windows-x64-portable.zip) |
 
-One download holds everything: the editor and the menu bar / system tray panel.
+[All releases and checksums](https://github.com/sabiqsabry/blankr/releases) · [Product page](https://sabiq.dev/products)
 
-Want only the panel? It is also an app of its own, **buddi**, with the same features and its own releases.
+One download holds everything: the editor and the menu bar / system tray panel. Nothing else needs installing.
+
+**macOS:** open the disk image and drag **blankr.** into Applications.
+**Windows:** run the installer. It installs for your account only and needs no administrator rights. The portable zip needs only unpacking.
+
+**Updating from version 1 (macOS):** quit blankr., then drag the new app over the old one. Your open tabs and preferences carry over.
+
+Want only the panel? [**buddi**](https://github.com/sabiqsabry/buddi) is the same panel as an app of its own.
 
 **First launch.** The builds are not signed with a paid developer certificate, so both systems warn once.
 
@@ -93,27 +100,29 @@ Everything stays on your computer. blankr. makes no network connections of its o
 
 Because builds are signed ad hoc, macOS may ask for Accessibility permission again after an update.
 
-## Build
+## Build from source
 
 You need [Rust](https://rustup.rs) 1.90 or later.
 
 ```bash
 # macOS (needs Xcode's command line tools and actool)
-scripts/build-macos.sh --universal --dmg      # dist/blankr-<version>-macOS.dmg
+scripts/build-macos.sh --universal --dmg      # dist/blankr-<version>-macOS-universal.dmg
 ```
 
 ```powershell
 # Windows (needs the Visual Studio C++ build tools and NSIS)
-pwsh scripts/build-windows.ps1                # dist\blankr-<version>-Windows-Setup.exe
+pwsh scripts/build-windows.ps1                # dist\blankr-<version>-Windows-x64-Setup.exe
 ```
 
-Checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`.
+Checks (on Windows, type `cargo` for `scripts/cargo.sh`): `scripts/cargo.sh fmt --all --check`, `scripts/cargo.sh clippy --workspace --all-targets`, `scripts/cargo.sh test --workspace`.
+
+On a Mac, use `scripts/cargo.sh` wherever you would type `cargo`. It keeps every downloaded library in `.cargo-home/` inside this folder, so the project builds from wherever it lives (an external drive included) and leaves nothing elsewhere. Only the Rust toolchain and Xcode's tools come from the computer. Run `scripts/cargo.sh fetch --locked` once to be able to build offline.
 
 See [how the code is organised](docs/architecture.md), [what is tested](docs/parity.md) and [how to release](docs/releasing.md).
 
-## Older code
+## History
 
-`Blankr/`, `Blankr.xcodeproj/`, `BlankrWindows/`, `project.yml`, `scripts/build-release-dmg.sh` and `.github/workflows/stable-dmg.yml` belong to the earlier Swift app and are kept only until the Rust version is confirmed. Nothing above uses them.
+Version 2.0 is a rewrite in Rust that replaced the separate Swift (macOS) and C# (Windows) programs of version 1. Their code remains in the Git history, up to the tag [`v1.5.1`](https://github.com/sabiqsabry/blankr/tree/v1.5.1).
 
 ## License and credits
 

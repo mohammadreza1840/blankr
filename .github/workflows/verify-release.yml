@@ -1,0 +1,40 @@
+# Downloads a published release as a visitor would, checks it, and installs and starts it on
+# each kind of computer it is offered for. Runs after every release; can be run again by hand.
+name: Verify release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to check, such as v2.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel] # Apple silicon, Intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/verify-release-macos.sh "${{ inputs.tag }}"
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm] # x64, and x64 under emulation on Arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pwsh scripts/verify-release-windows.ps1 -Tag "${{ inputs.tag }}"

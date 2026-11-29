@@ -124,7 +124,7 @@ pub fn open_accessibility_settings() {
 /// The editor is the app this helper lives inside.
 pub fn open_editor() {
     let helper = PathBuf::from(NSBundle::mainBundle().bundlePath().to_string());
-    // <app>/Contents/Library/LoginItems/BlankrPanel.app
+    // <app>/Contents/Library/LoginItems/blankr. panel.app
     let Some(app) = helper.ancestors().nth(4).filter(|p| p.extension().is_some_and(|e| e == "app")) else {
         return beep();
     };
