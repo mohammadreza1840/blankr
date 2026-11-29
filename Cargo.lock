@@ -37,10 +37,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "blankr-menu"
+version = "2.0.0"
+dependencies = [
+ "blankr-panel",
+ "winresource",
+]
+
+[[package]]
+name = "blankr-monitor"
+version = "2.0.0"
+dependencies = [
+ "libc",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "windows",
+]
+
+[[package]]
 name = "blankr-panel"
 version = "2.0.0"
 dependencies = [
  "blankr-core",
+ "blankr-monitor",
  "blankr-store",
  "blankr-ui",
  "block2",
@@ -50,7 +70,6 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "serde_json",
- "winresource",
 ]
 
 [[package]]
@@ -78,6 +97,7 @@ dependencies = [
  "serde_json",
  "windows",
  "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

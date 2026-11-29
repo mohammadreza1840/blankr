@@ -32,6 +32,12 @@ impl Hotkey {
         }
     }
 
+    /// With Shift added, for a second product that must not share the first one's keys.
+    fn shifted(mut self) -> Hotkey {
+        self.shift = true;
+        self
+    }
+
     /// As menus show it: "⌃⌘V" or "Ctrl+Alt+V".
     pub fn display(&self) -> String {
         let mut out = String::new();
@@ -69,6 +75,7 @@ pub enum Tab {
     #[default]
     Notes,
     Clipboard,
+    System,
     Other,
 }
 
@@ -145,6 +152,18 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// What a new installation starts with. `shifted` adds Shift to the shortcuts.
+    pub fn first(shifted: bool) -> Settings {
+        let mut settings = Settings::default();
+        if shifted {
+            settings.clipboard_hotkey = settings.clipboard_hotkey.map(Hotkey::shifted);
+            settings.notes_hotkey = settings.notes_hotkey.map(Hotkey::shifted);
+        }
+        settings
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +176,14 @@ mod tests {
         let partial: Settings = serde_json::from_str(r#"{"max_items": 50, "unknown": 1}"#).unwrap();
         assert_eq!(partial.max_items, 50);
         assert_eq!(partial.clipboard_hotkey, s.clipboard_hotkey);
+    }
+
+    #[test]
+    fn a_second_product_starts_with_different_shortcuts() {
+        let (first, second) = (Settings::first(false), Settings::first(true));
+        assert_eq!(first, Settings::default());
+        assert_ne!(first.clipboard_hotkey, second.clipboard_hotkey);
+        assert!(second.notes_hotkey.is_some_and(|k| k.shift && k.is_usable()));
     }
 
     #[test]

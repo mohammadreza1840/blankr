@@ -2,12 +2,19 @@
 """Writes THIRD_PARTY_NOTICES.md from the libraries that end up inside the app.
 
 Run after adding or updating a dependency:  scripts/third-party-notices.py
+buddi, which shares this code, runs it on its own folder:
+    third-party-notices.py --root <folder> --name buddi
 """
+import argparse
 import json
 import subprocess
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+OPTIONS = argparse.ArgumentParser()
+OPTIONS.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+OPTIONS.add_argument("--name", default="blankr.")
+OPTIONS = OPTIONS.parse_args()
+ROOT = OPTIONS.root.resolve()
 TARGETS = ("aarch64-apple-darwin", "x86_64-pc-windows-msvc")
 
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this
@@ -87,7 +94,12 @@ def main():
     metadata = json.loads(cargo("metadata", "--locked", "--format-version", "1"))
     wanted = shipped()
     packages = sorted(
-        (p for p in metadata["packages"] if (p["name"], p["version"]) in wanted and p["source"]),
+        (
+            p
+            for p in metadata["packages"]
+            # The crates shared between blankr. and buddi are their own code.
+            if (p["name"], p["version"]) in wanted and p["source"] and not p["name"].startswith("blankr-")
+        ),
         key=lambda p: (p["name"], p["version"]),
     )
     # Identical texts are printed once, with every library they cover.
@@ -97,7 +109,7 @@ def main():
     out = [
         "# Third-party notices",
         "",
-        "Blankr. includes the open-source software below. Some libraries are only part of the",
+        f"{OPTIONS.name} includes the open-source software below. Some libraries are only part of the",
         "macOS or only of the Windows version.",
         "",
         "## Acknowledgement",

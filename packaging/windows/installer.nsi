@@ -1,5 +1,8 @@
 ; The one download for Windows: the editor and its tray helper, installed for the current
 ; user without administrator rights. Build with scripts/build-windows.ps1.
+;
+; The product is written "blankr."; registry keys and the data folders keep the spelling
+; "Blankr", which installed copies and the programs themselves look for.
 
 Unicode true
 !include "MUI2.nsh"
@@ -22,17 +25,17 @@ Unicode true
 !define CLASSES "Software\Classes"
 !define PUBLISHER "novusian"
 
-Name "Blankr."
+Name "blankr."
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
-InstallDir "$LOCALAPPDATA\Programs\Blankr"
+InstallDir "$LOCALAPPDATA\Programs\blankr"
 InstallDirRegKey HKCU "${UNINSTALL}" "InstallLocation"
 SetCompressor /SOLID lzma
 ManifestDPIAware true
 
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "Blankr."
-VIAddVersionKey "FileDescription" "Blankr. Setup"
+VIAddVersionKey "ProductName" "blankr."
+VIAddVersionKey "FileDescription" "blankr. Setup"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
@@ -40,8 +43,8 @@ VIAddVersionKey "LegalCopyright" "© 2026 ${PUBLISHER}. All rights reserved."
 
 !define MUI_ICON "..\..\assets\windows\Blankr.ico"
 !define MUI_UNICON "..\..\assets\windows\Blankr.ico"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\Blankr.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Open Blankr."
+!define MUI_FINISHPAGE_RUN "$INSTDIR\blankr.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Open blankr."
 
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -52,13 +55,13 @@ VIAddVersionKey "LegalCopyright" "© 2026 ${PUBLISHER}. All rights reserved."
 
 ; Asks a running copy to save and close before its files are replaced or removed.
 !macro CloseBlankr
-  IfFileExists "$INSTDIR\Blankr.exe" 0 +2
-    ExecWait '"$INSTDIR\Blankr.exe" --quit'
+  IfFileExists "$INSTDIR\blankr.exe" 0 +2
+    ExecWait '"$INSTDIR\blankr.exe" --quit'
 !macroend
 
 !macro Offer EXTENSION
   WriteRegStr HKCU "${CLASSES}\.${EXTENSION}\OpenWithProgids" "Blankr.Document" ""
-  WriteRegStr HKCU "${CLASSES}\Applications\Blankr.exe\SupportedTypes" ".${EXTENSION}" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\blankr.exe\SupportedTypes" ".${EXTENSION}" ""
 !macroend
 
 !macro Withdraw EXTENSION
@@ -72,19 +75,19 @@ VIAddVersionKey "LegalCopyright" "© 2026 ${PUBLISHER}. All rights reserved."
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
-Section "Blankr."
+Section "blankr."
   !insertmacro CloseBlankr
   SetOutPath "$INSTDIR"
-  File "/oname=Blankr.exe" "${BINARIES}\blankr.exe"
-  File "/oname=BlankrPanel.exe" "${BINARIES}\blankr-panel.exe"
+  File "/oname=blankr.exe" "${BINARIES}\blankr.exe"
+  File "/oname=blankrPanel.exe" "${BINARIES}\blankr-panel.exe"
   File "..\..\THIRD_PARTY_NOTICES.md"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\Blankr.lnk" "$INSTDIR\Blankr.exe"
+  CreateShortcut "$SMPROGRAMS\blankr..lnk" "$INSTDIR\blankr.exe"
 
-  WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Blankr."
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "blankr."
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL}" "Publisher" "${PUBLISHER}"
-  WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\Blankr.exe"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\blankr.exe"
   WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
@@ -93,32 +96,32 @@ Section "Blankr."
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" $0
 
-  WriteRegStr HKCU "${CLASSES}\Blankr.Document" "" "Blankr. document"
-  WriteRegStr HKCU "${CLASSES}\Blankr.Document\DefaultIcon" "" "$INSTDIR\Blankr.exe,0"
-  WriteRegStr HKCU "${CLASSES}\Blankr.Document\shell\open\command" "" '"$INSTDIR\Blankr.exe" "%1"'
-  WriteRegStr HKCU "${CLASSES}\Applications\Blankr.exe" "FriendlyAppName" "Blankr."
-  WriteRegStr HKCU "${CLASSES}\Applications\Blankr.exe\shell\open\command" "" '"$INSTDIR\Blankr.exe" "%1"'
+  WriteRegStr HKCU "${CLASSES}\Blankr.Document" "" "blankr. document"
+  WriteRegStr HKCU "${CLASSES}\Blankr.Document\DefaultIcon" "" "$INSTDIR\blankr.exe,0"
+  WriteRegStr HKCU "${CLASSES}\Blankr.Document\shell\open\command" "" '"$INSTDIR\blankr.exe" "%1"'
+  WriteRegStr HKCU "${CLASSES}\Applications\blankr.exe" "FriendlyAppName" "blankr."
+  WriteRegStr HKCU "${CLASSES}\Applications\blankr.exe\shell\open\command" "" '"$INSTDIR\blankr.exe" "%1"'
   !insertmacro EachFileType Offer
   !insertmacro RefreshShell
 
   ; Brings the tray helper back after an update. It leaves at once if it is switched off.
-  Exec '"$INSTDIR\BlankrPanel.exe" --login'
+  Exec '"$INSTDIR\blankrPanel.exe" --login'
 SectionEnd
 
 ; Removes the program. Notes, history and settings in %APPDATA%\Blankr are kept.
 Section "Uninstall"
   !insertmacro CloseBlankr
-  Delete "$INSTDIR\Blankr.exe"
-  Delete "$INSTDIR\BlankrPanel.exe"
+  Delete "$INSTDIR\blankr.exe"
+  Delete "$INSTDIR\blankrPanel.exe"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
-  Delete "$SMPROGRAMS\Blankr.lnk"
+  Delete "$SMPROGRAMS\blankr..lnk"
   DeleteRegValue HKCU "${RUN}" "Blankr"
   DeleteRegValue HKCU "${APPROVED}" "Blankr"
   DeleteRegKey HKCU "${UNINSTALL}"
   DeleteRegKey HKCU "${CLASSES}\Blankr.Document"
-  DeleteRegKey HKCU "${CLASSES}\Applications\Blankr.exe"
+  DeleteRegKey HKCU "${CLASSES}\Applications\blankr.exe"
   !insertmacro EachFileType Withdraw
   !insertmacro RefreshShell
   ; The Markdown preview's cache.

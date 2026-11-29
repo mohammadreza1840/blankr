@@ -59,7 +59,7 @@ const KEEP_AWAKE: Info = Info {
     name: "Keep Awake",
     summary: "Stops the screen turning off, the screen saver starting and the computer sleeping on its own. \
               Choosing Sleep, closing the lid, shutting down and a critically low battery still work. \
-              Switches off when Blankr. quits.",
+              Switches off when you quit.",
     controls: &[],
 };
 

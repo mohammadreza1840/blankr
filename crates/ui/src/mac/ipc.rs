@@ -11,7 +11,7 @@ use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSOperat
 use super::ns;
 
 fn full_name(message: &str) -> Retained<NSString> {
-    ns(&format!("{}.{message}", super::editor_id()))
+    ns(&format!("{}.{message}", super::app_id()))
 }
 
 pub fn post(message: &str, value: &str) {

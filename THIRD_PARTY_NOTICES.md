@@ -1,6 +1,6 @@
 # Third-party notices
 
-Blankr. includes the open-source software below. Some libraries are only part of the
+blankr. includes the open-source software below. Some libraries are only part of the
 macOS or only of the Windows version.
 
 ## Acknowledgement

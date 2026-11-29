@@ -103,13 +103,14 @@ pub fn round_bubble(view: &NSView, radius: f64) {
     }
 }
 
+/// One background for a whole window: everything above it is drawn without a fill of its
+/// own, so the glass is the same everywhere.
 pub struct Glass {
     window: Retained<NSWindow>,
     root: Retained<Backdrop>,
     /// The black or white laid over the glass; opaque when there is no glass.
     tint: Retained<Backdrop>,
     material: RefCell<Option<Retained<NSView>>>,
-    papers: RefCell<Vec<Retained<Backdrop>>>,
     corner_radius: f64,
     transparency: Cell<u8>,
 }
@@ -126,7 +127,6 @@ impl Glass {
             root: root.retain(),
             tint,
             material: RefCell::new(None),
-            papers: RefCell::default(),
             corner_radius,
             transparency: Cell::new(0),
         };
@@ -134,24 +134,10 @@ impl Glass {
         glass
     }
 
-    /// An area where text is read or written, which keeps a denser tint over the glass.
-    /// The caller places it in `root`, below the content.
-    pub fn paper(&self) -> Retained<Backdrop> {
-        let paper = Backdrop::new(Some(base()), &[]);
-        shade(&paper, self.effective());
-        self.root.addSubview(&paper);
-        self.papers.borrow_mut().push(paper.clone());
-        paper
-    }
-
-    fn effective(&self) -> u8 {
-        if reduce_transparency() { 0 } else { self.transparency.get() }
-    }
-
     /// Applies the chosen transparency, 0 (solid) to 100.
     pub fn set(&self, transparency: u8) {
         self.transparency.set(transparency.min(glass::MAXIMUM));
-        let level = self.effective();
+        let level = if reduce_transparency() { 0 } else { self.transparency.get() };
         let solid = level == 0;
         if solid {
             if let Some(material) = self.material.take() {
@@ -164,10 +150,7 @@ impl Glass {
             self.root.addSubview_positioned_relativeTo(&material, NSWindowOrderingMode::Below, Some(&self.tint));
             *self.material.borrow_mut() = Some(material);
         }
-        self.tint.setAlphaValue(glass::frame_tint(level));
-        for paper in self.papers.borrow().iter() {
-            shade(paper, level);
-        }
+        self.tint.setAlphaValue(glass::tint(level));
         self.window.setOpaque(solid);
         let background = if solid { base() } else { NSColor::clearColor() };
         self.window.setBackgroundColor(Some(&background));
@@ -178,10 +161,4 @@ impl Glass {
     pub fn refresh(&self) {
         self.set(self.transparency.get());
     }
-}
-
-fn shade(paper: &Backdrop, transparency: u8) {
-    let opacity = glass::content_layer(transparency);
-    paper.setHidden(opacity <= 0.0);
-    paper.setAlphaValue(opacity);
 }

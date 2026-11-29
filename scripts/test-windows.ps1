@@ -1,18 +1,33 @@
 # Drives a test build of the Windows app from outside and checks what it did. It uses a
 # folder of its own (BLANKR_TEST_DIR) and never installs a keyboard hook, but it does
-# use the real clipboard and switch Windows between light and dark (putting your choice
-# back at the end), so run it on a build machine or a spare PC.
+# use the real clipboard and mouse, put windows in front of everything and switch Windows
+# between light and dark (putting your choice back at the end), so run it on a build
+# machine or a spare PC.
 #
 #   cargo build --features blankr-editor/test-hooks,blankr-panel/test-hooks
 #   pwsh scripts/test-windows.ps1 -Binaries target\debug -Output test-results
+#
+# buddi, the panel as a product of its own, is tested by the same script:
+#
+#   pwsh scripts/test-windows.ps1 -PanelOnly -PanelExecutable target\debug\buddi.exe `
+#       -ProductId com.buddi.app -ProductName buddi -DataFolder buddi -Output test-results
 param(
-    [Parameter(Mandatory)] [string] $Binaries,
-    [Parameter(Mandatory)] [string] $Output
+    # The folder holding blankr.exe and blankr-panel.exe.
+    [string] $Binaries,
+    [Parameter(Mandatory)] [string] $Output,
+    # Leaves out everything about the editor.
+    [switch] $PanelOnly,
+    # The panel program, if it is not blankr-panel.exe in -Binaries.
+    [string] $PanelExecutable,
+    [string] $ProductId = "com.blankr.app",
+    [string] $ProductName = "blankr.",
+    # The product's folder under %APPDATA%, which a test copy must leave alone.
+    [string] $DataFolder = "Blankr"
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
-Add-Type @"
+Add-Type -IgnoreWarnings -TypeDefinition @"
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -23,24 +38,74 @@ public static class Native {
     struct CopyData { public IntPtr Mark; public int Length; public IntPtr Data; }
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MouseInput { public int X, Y; public uint Data, Flags, Time; public IntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Input { public uint Type; public MouseInput Mouse; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct WindowClass {
+        public uint Style; public IntPtr Procedure; public int ClassExtra, WindowExtra;
+        public IntPtr Instance, Icon, Cursor, Brush; public string Menu; public string Name;
+    }
     delegate bool Visit(IntPtr window, IntPtr extra);
+
+    // One control inside a window.
+    public class Part {
+        public IntPtr Window;
+        public string Class;
+        public string Text;
+        public Rect Area;
+    }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")]
     static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, ref CopyData data,
         uint flags, uint timeout, out IntPtr result);
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
-    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
-    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr extra);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern int GetClassName(IntPtr window, StringBuilder name, int length);
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, string text,
         uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
+    static extern IntPtr SendForText(IntPtr window, uint message, IntPtr w, StringBuilder text,
+        uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+    static extern IntPtr SendPlain(IntPtr window, uint message, IntPtr w, IntPtr l,
+        uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y,
+        int width, int height, uint flags);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool DestroyWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr extra);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern ushort RegisterClassW(ref WindowClass description);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateWindowExW(uint extended, string cls, string title, uint style, int x, int y,
+        int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr extra);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr GetModuleHandleW(string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi)]
+    static extern IntPtr GetProcAddress(IntPtr module, string name);
 
     // What Windows tells every window when light or dark is chosen.
     public static void AnnounceColors() {
@@ -62,19 +127,107 @@ public static class Native {
         return result == (IntPtr)1;
     }
 
+    // A message with numbers only, and the window's answer.
+    public static long Ask(IntPtr window, uint message, long w, long l) {
+        IntPtr result;
+        SendPlain(window, message, (IntPtr)w, (IntPtr)l, 2, 3000, out result);
+        return result.ToInt64();
+    }
+
+    public static string ClassOf(IntPtr window) {
+        StringBuilder name = new StringBuilder(256);
+        GetClassName(window, name, name.Capacity);
+        return name.ToString();
+    }
+
+    public static string TextOf(IntPtr window) {
+        StringBuilder text = new StringBuilder(2048);
+        IntPtr result;
+        SendForText(window, 0x000D, (IntPtr)text.Capacity, text, 2, 1000, out result);
+        return text.ToString();
+    }
+
     // The first visible descendant of a window with this class.
     public static IntPtr Child(IntPtr parent, string cls) {
         IntPtr found = IntPtr.Zero;
         EnumChildWindows(parent, (window, extra) => {
-            StringBuilder name = new StringBuilder(256);
-            GetClassName(window, name, name.Capacity);
-            if (name.ToString() == cls && IsWindowVisible(window)) { found = window; return false; }
+            if (ClassOf(window) == cls && IsWindowVisible(window)) { found = window; return false; }
             return true;
         }, IntPtr.Zero);
         return found;
     }
+
+    // Every visible descendant of a window.
+    public static Part[] Children(IntPtr parent) {
+        List<Part> found = new List<Part>();
+        EnumChildWindows(parent, (window, extra) => {
+            if (IsWindowVisible(window)) {
+                Rect area;
+                GetWindowRect(window, out area);
+                found.Add(new Part { Window = window, Class = ClassOf(window), Text = TextOf(window), Area = area });
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
+
+    // The first top-level window of a class that can be seen.
+    public static IntPtr Shown(string cls) {
+        IntPtr window = IntPtr.Zero;
+        while ((window = FindWindowEx(IntPtr.Zero, window, cls, null)) != IntPtr.Zero) {
+            if (IsWindowVisible(window)) return window;
+        }
+        return IntPtr.Zero;
+    }
+
+    // The class of the top-level window under a point of the screen.
+    public static string ClassAt(int x, int y) {
+        Point point = new Point { X = x, Y = y };
+        return ClassOf(GetAncestor(WindowFromPoint(point), 2));
+    }
+
+    // A real click of the left mouse button.
+    public static bool Click(int x, int y) {
+        if (!SetCursorPos(x, y)) return false;
+        Input[] inputs = new Input[2];
+        inputs[0].Mouse.Flags = 0x0002;
+        inputs[1].Mouse.Flags = 0x0004;
+        return SendInput(2, inputs, Marshal.SizeOf(typeof(Input))) == 2;
+    }
+
+    public static void PressEscape() {
+        keybd_event(0x1B, 0, 0, IntPtr.Zero);
+        keybd_event(0x1B, 0, 2, IntPtr.Zero);
+    }
+
+    // A hidden window like the one another program listens on, to be found by its title.
+    public static IntPtr Pretend(string title) {
+        WindowClass description = new WindowClass();
+        description.Procedure = GetProcAddress(GetModuleHandleW("user32.dll"), "DefWindowProcW");
+        description.Instance = GetModuleHandleW(null);
+        description.Name = "Blankr.Messages";
+        RegisterClassW(ref description);
+        return CreateWindowExW(0, "Blankr.Messages", title, 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero,
+            description.Instance, IntPtr.Zero);
+    }
 }
 "@
+# Coordinates are the screen's own pixels.
+[Native]::SetProcessDPIAware() | Out-Null
+
+# Which product this is, and what it should call itself.
+$hasEditor = $ProductId -eq "com.blankr.app"
+if (-not $PanelExecutable) {
+    if (-not $Binaries) { throw "Pass -Binaries, or -PanelOnly with -PanelExecutable." }
+    $PanelExecutable = Join-Path $Binaries "blankr-panel.exe"
+}
+if (-not $PanelOnly -and (-not $Binaries -or -not $hasEditor)) {
+    throw "The editor is tested from -Binaries; pass -PanelOnly for a panel on its own."
+}
+$testId = "$ProductId.test"
+$companionId = if ($hasEditor) { "com.buddi.app" } else { "com.blankr.app" }
+$companionName = if ($hasEditor) { "buddi" } else { "blankr." }
+$quitTitle = if ($hasEditor) { "Quit $ProductName Tray" } else { "Quit $ProductName" }
 
 $Output = (New-Item -ItemType Directory -Force $Output).FullName
 $work = Join-Path $Output "work"
@@ -82,34 +235,79 @@ Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 $data = (New-Item -ItemType Directory -Force (Join-Path $work "data")).FullName
 $programs = (New-Item -ItemType Directory -Force (Join-Path $work "programs")).FullName
 New-Item -ItemType Directory -Force (Join-Path $work "Desktop") | Out-Null
-Copy-Item (Join-Path $Binaries "blankr.exe") (Join-Path $programs "Blankr.exe")
-Copy-Item (Join-Path $Binaries "blankr-panel.exe") (Join-Path $programs "BlankrPanel.exe")
+# The programs under the names they are installed with.
+$panelProgram = if ($hasEditor) { "blankrPanel.exe" } else { Split-Path -Leaf $PanelExecutable }
+Copy-Item $PanelExecutable (Join-Path $programs $panelProgram)
+if (-not $PanelOnly) { Copy-Item (Join-Path $Binaries "blankr.exe") (Join-Path $programs "blankr.exe") }
 $env:BLANKR_TEST_DIR = $work
+$installedData = Join-Path $env:APPDATA $DataFolder
+$installedDataBefore = Test-Path $installedData
 
 $failures = [System.Collections.Generic.List[string]]::new()
+$measurements = [System.Collections.Generic.List[string]]::new()
 function Check($condition, [string] $what) {
     if ($condition) { Write-Host "  ok    $what" } else { Write-Host "  FAIL  $what"; $failures.Add($what) }
 }
 
+function Note([string] $what) {
+    Write-Host "  note  $what"
+    $measurements.Add($what)
+}
+
+# A part of the test that stopped short counts as a failure; the other parts still run.
+function Stopped([string] $part, $problem) {
+    Check $false "$part could not be finished: $problem (line $($problem.InvocationInfo.ScriptLineNumber))"
+}
+
+# Waits while this script's own windows keep answering.
+function Rest([double] $seconds) {
+    $until = (Get-Date).AddSeconds($seconds)
+    do {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 50
+    } while ((Get-Date) -lt $until)
+}
+
 function Wait-For([scriptblock] $condition, [int] $seconds = 15) {
-    $end = (Get-Date).AddSeconds($seconds)
-    while ((Get-Date) -lt $end) {
+    $until = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $until) {
         if (& $condition) { return $true }
-        Start-Sleep -Milliseconds 200
+        Rest 0.2
     }
     return $false
 }
 
-function Window([string] $class) {
+function Window([string] $class, [string] $title) {
+    if ($title) { return [Native]::FindWindowEx([IntPtr]::Zero, [IntPtr]::Zero, $class, $title) }
     [Native]::FindWindowEx([IntPtr]::Zero, [IntPtr]::Zero, $class, [NullString]::Value)
 }
 
-function Panel-Send([string] $name, [string] $value = "") {
-    if (-not [Native]::Send("com.blankr.app.test.panel", "$name`0$value")) {
-        Check $false "the helper accepted the message $name"
+function Panel-Window { Window "Blankr.Panel" "$ProductName panel" }
+
+function Send-Message([string] $role, [string] $name, [string] $value = "") {
+    if (-not [Native]::Send("$testId.$role", "$name`0$value")) {
+        Check $false "the $role accepted the message $name"
     }
-    Start-Sleep -Milliseconds 700
+    Rest 0.7
 }
+function Panel-Send([string] $name, [string] $value = "") { Send-Message "panel" $name $value }
+function Editor-Send([string] $name, [string] $value = "") { Send-Message "editor" $name $value }
+
+# A window's controls, and the button among them with a name.
+function Parts([IntPtr] $window) { [Native]::Children($window) }
+function Button-Named([IntPtr] $window, [string] $name) {
+    Parts $window | Where-Object { $_.Class -eq "Button" -and $_.Text -ceq $name } | Select-Object -First 1
+}
+
+# Tells a button's window it was clicked, as the button itself does.
+function Press([IntPtr] $window, [string] $name) {
+    $button = Button-Named $window $name
+    if (-not $button) { Check $false "there is a button named $name"; return }
+    [Native]::PostMessage([Native]::GetParent($button.Window), 0x0111, [IntPtr]::Zero, $button.Window) | Out-Null
+    Rest 0.8
+}
+
+# Pictures
 
 function Screenshot([string] $name) {
     $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -120,13 +318,28 @@ function Screenshot([string] $name) {
     $graphics.Dispose(); $picture.Dispose()
 }
 
-# One window, even where others cover it.
-function Window-Shot([IntPtr] $window, [string] $name) {
+function Window-Area([IntPtr] $window) {
     $rect = [Native+Rect]::new()
     [Native]::GetWindowRect($window, [ref] $rect) | Out-Null
-    $width = $rect.Right - $rect.Left; $height = $rect.Bottom - $rect.Top
-    if ($width -le 0 -or $height -le 0) { return }
-    $picture = [System.Drawing.Bitmap]::new($width, $height)
+    [pscustomobject]@{ X = $rect.Left; Y = $rect.Top; Width = $rect.Right - $rect.Left; Height = $rect.Bottom - $rect.Top }
+}
+
+# The part of a window its program draws, in screen coordinates.
+function Inside([IntPtr] $window) {
+    $rect = [Native+Rect]::new()
+    [Native]::GetClientRect($window, [ref] $rect) | Out-Null
+    $origin = [Native+Point]::new()
+    [Native]::ClientToScreen($window, [ref] $origin) | Out-Null
+    [pscustomobject]@{ X = $origin.X; Y = $origin.Y; Width = $rect.Right; Height = $rect.Bottom }
+}
+
+function Scale([IntPtr] $window) { [Native]::GetDpiForWindow($window) / 96.0 }
+
+# One window, even where others cover it. Only a solid window comes out as it looks.
+function Window-Shot([IntPtr] $window, [string] $name) {
+    $area = Window-Area $window
+    if ($area.Width -le 0 -or $area.Height -le 0) { return }
+    $picture = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
     $graphics = [System.Drawing.Graphics]::FromImage($picture)
     $dc = $graphics.GetHdc()
     [Native]::PrintWindow($window, $dc, 2) | Out-Null
@@ -137,12 +350,8 @@ function Window-Shot([IntPtr] $window, [string] $name) {
 
 # The color of one point of a window, as "R,G,B".
 function Pixel([IntPtr] $window, [int] $x, [int] $y) {
-    $rect = [Native+Rect]::new()
-    [Native]::GetWindowRect($window, [ref] $rect) | Out-Null
-    $width = $rect.Right - $rect.Left; $height = $rect.Bottom - $rect.Top
-    if ($x -lt 0) { $x += $width }
-    if ($y -lt 0) { $y += $height }
-    $picture = [System.Drawing.Bitmap]::new($width, $height)
+    $area = Window-Area $window
+    $picture = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
     $graphics = [System.Drawing.Graphics]::FromImage($picture)
     $dc = $graphics.GetHdc()
     [Native]::PrintWindow($window, $dc, 2) | Out-Null
@@ -152,38 +361,100 @@ function Pixel([IntPtr] $window, [int] $x, [int] $y) {
     "$($color.R),$($color.G),$($color.B)"
 }
 
-# How many sampled points inside a window's writing area differ from the area's first
-# one, as seen on screen (a web view does not draw into PrintWindow): 0 means blank.
-function Drawn([IntPtr] $window) {
-    $rect = [Native+Rect]::new()
-    [Native]::GetWindowRect($window, [ref] $rect) | Out-Null
-    $width = $rect.Right - $rect.Left - 100; $height = $rect.Bottom - $rect.Top - 160
-    $picture = [System.Drawing.Bitmap]::new($width, $height)
+# The average color on screen of a small square, as three numbers.
+function Spot([int] $x, [int] $y) {
+    $picture = [System.Drawing.Bitmap]::new(5, 5)
     $graphics = [System.Drawing.Graphics]::FromImage($picture)
-    $graphics.CopyFromScreen($rect.Left + 20, $rect.Top + 100, 0, 0, $picture.Size)
-    $first = $picture.GetPixel(0, 0).ToArgb()
-    $count = 0
-    for ($y = 0; $y -lt $height; $y += 3) {
-        for ($x = 0; $x -lt $width; $x += 3) {
-            if ($picture.GetPixel($x, $y).ToArgb() -ne $first) { $count++ }
+    $graphics.CopyFromScreen($x - 2, $y - 2, 0, 0, $picture.Size)
+    $red = 0; $green = 0; $blue = 0
+    for ($i = 0; $i -lt 5; $i++) {
+        for ($j = 0; $j -lt 5; $j++) {
+            $color = $picture.GetPixel($i, $j)
+            $red += $color.R; $green += $color.G; $blue += $color.B
         }
     }
     $graphics.Dispose(); $picture.Dispose()
-    $count
+    [int][math]::Round($red / 25); [int][math]::Round($green / 25); [int][math]::Round($blue / 25)
 }
 
-# The color on screen at one point inside a window, as "R,G,B".
-function Screen-Pixel([IntPtr] $window, [int] $x, [int] $y) {
-    $rect = [Native+Rect]::new()
-    [Native]::GetWindowRect($window, [ref] $rect) | Out-Null
-    if ($x -lt 0) { $x += $rect.Right - $rect.Left }
-    if ($y -lt 0) { $y += $rect.Bottom - $rect.Top }
-    $picture = [System.Drawing.Bitmap]::new(1, 1)
-    $graphics = [System.Drawing.Graphics]::FromImage($picture)
-    $graphics.CopyFromScreen($rect.Left + $x, $rect.Top + $y, 0, 0, $picture.Size)
-    $color = $picture.GetPixel(0, 0)
-    $graphics.Dispose(); $picture.Dispose()
-    "$($color.R),$($color.G),$($color.B)"
+# The largest difference between two colors, channel by channel.
+function Apart($one, $other) {
+    $most = 0
+    foreach ($i in 0, 1, 2) { $most = [math]::Max($most, [math]::Abs($one[$i] - $other[$i])) }
+    $most
+}
+
+# In front of everything, and back among the other windows.
+function Raise([IntPtr] $window) { [Native]::SetWindowPos($window, [IntPtr](-1), 0, 0, 0, 0, 0x13) | Out-Null }
+function Lower([IntPtr] $window) { [Native]::SetWindowPos($window, [IntPtr](-2), 0, 0, 0, 0, 0x13) | Out-Null }
+
+# A plain window over the whole screen, with the window under test in front of it.
+function Open-Backdrop([IntPtr] $window, [string] $color) {
+    $backdrop = [System.Windows.Forms.Form]::new()
+    $backdrop.FormBorderStyle = "None"
+    $backdrop.StartPosition = "Manual"
+    $backdrop.ShowInTaskbar = $false
+    $backdrop.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $backdrop.BackColor = [System.Drawing.Color]::FromName($color)
+    $backdrop.Show()
+    Rest 0.3
+    Raise $backdrop.Handle
+    Raise $window
+    $backdrop
+}
+
+function Close-Backdrop($backdrop, [IntPtr] $window) {
+    $backdrop.Close()
+    $backdrop.Dispose()
+    Lower $window
+}
+
+# Places that should all be one solid color.
+function Check-Solid($places, [string] $color, [string] $what) {
+    $wrong = @(foreach ($place in $places.Keys) {
+        $seen = @(Spot $places[$place][0] $places[$place][1]) -join ","
+        if ($seen -ne $color) { "$place is $seen" }
+    })
+    $detail = if ($wrong.Count) { ": " + ($wrong -join "; ") } else { "" }
+    Check ($wrong.Count -eq 0) "$what$detail"
+}
+
+# Puts a window on glass in front of plain colors and compares empty places of it: every
+# part should be as see-through as every other. Answers how much the first place changes
+# between a red and a green backdrop, which is 0 where Windows shows no material.
+function Check-Glass([IntPtr] $window, $places, [string] $name) {
+    $backdrop = Open-Backdrop $window "Gray"
+    $first = @{}
+    try {
+        [Native]::SetForegroundWindow($window) | Out-Null
+        foreach ($shade in "Gray", "Red", "Lime") {
+            $backdrop.BackColor = [System.Drawing.Color]::FromName($shade)
+            $backdrop.Refresh()
+            Rest 1.5
+            $reference = $null; $worst = 0
+            $seen = @(foreach ($place in $places.Keys) {
+                $color = @(Spot $places[$place][0] $places[$place][1])
+                if ($null -eq $reference) { $reference = $color }
+                $worst = [math]::Max($worst, (Apart $reference $color))
+                "$place $($color -join ',')"
+            })
+            $first[$shade] = $reference
+            Note "$name glass over $($shade.ToLower()): $($seen -join '; ')"
+            Check ($worst -le 12) "$name glass is even over $($shade.ToLower()) (largest difference $worst)"
+            Screenshot "$name-glass-$($shade.ToLower())"
+        }
+    } finally {
+        Close-Backdrop $backdrop $window
+    }
+    Apart $first["Red"] $first["Lime"]
+}
+
+function Report-Material([int] $change, [string] $name) {
+    if ($change -gt 10) {
+        Note "$name glass shows what is behind it (changes by $change between red and green)"
+    } else {
+        Note "$name glass does NOT change with what is behind it ($change): this machine shows no material"
+    }
 }
 
 $personalize = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize"
@@ -197,7 +468,7 @@ function Set-Personal([string] $name, $value) {
         New-ItemProperty $personalize -Name $name -Value $value -PropertyType DWord -Force | Out-Null
     }
     [Native]::AnnounceColors()
-    Start-Sleep -Milliseconds 900
+    Rest 0.9
 }
 
 function Query([string] $database, [string] $sql) {
@@ -221,206 +492,679 @@ function Start-Program([string] $name, [string[]] $arguments, [string] $log) {
     $process
 }
 
+# The lines a running program has written so far that begin a certain way.
+function Lines([string] $log, [string] $start) {
+    $path = Join-Path $Output "$log.err.txt"
+    if (-not (Test-Path $path)) { return }
+    $stream = [System.IO.File]::Open($path, "Open", "Read", "ReadWrite")
+    try { $text = [System.IO.StreamReader]::new($stream).ReadToEnd() } finally { $stream.Dispose() }
+    $text -split "`r?`n" | Where-Object { $_.StartsWith($start) }
+}
+
 function Memory($process) {
     $process.Refresh()
     "{0:N1} MB working set, {1:N1} MB private" -f ($process.WorkingSet64 / 1MB), ($process.PrivateMemorySize64 / 1MB)
 }
 
-$measurements = [System.Collections.Generic.List[string]]::new()
-$panel = $null; $editor = $null
+function Measure-Idle($process, [string] $what) {
+    $measurements.Add("${what}: $(Memory $process)")
+    $before = $process.TotalProcessorTime
+    Rest 10
+    $process.Refresh()
+    $used = ($process.TotalProcessorTime - $before).TotalMilliseconds
+    $measurements.Add("$what, processor time over 10 idle seconds: $used ms")
+}
+
+function Settings { Get-Content (Join-Path $data "settings.json") -Raw | ConvertFrom-Json }
+
+$panel = $null; $editor = $null; $pretend = [IntPtr]::Zero
 New-Item $personalize -ErrorAction SilentlyContinue | Out-Null
 $themeBefore = Personal "AppsUseLightTheme"
 $effectsBefore = Personal "EnableTransparency"
-function Settings { Get-Content (Join-Path $data "settings.json") -Raw | ConvertFrom-Json }
 try {
     Set-Personal "AppsUseLightTheme" 0
     Set-Personal "EnableTransparency" 1
     '{ "runInBackground": true, "glassTransparency": 0 }' | Set-Content (Join-Path $data "settings.json")
 
     Write-Host "Tray helper"
-    $panel = Start-Program "BlankrPanel.exe" @("--show", "notes") "panel"
-    Check (Wait-For { (Window "Blankr.Panel") -ne [IntPtr]::Zero }) "the panel opens"
-    $window = Window "Blankr.Panel"
-    Start-Sleep -Seconds 1
+    $panel = Start-Program $panelProgram @("--show", "notes") "panel"
+    Check (Wait-For { (Panel-Window) -ne [IntPtr]::Zero }) "the panel opens, titled '$ProductName panel'"
+    $window = Panel-Window
+    Rest 1
     Check ([Native]::IsWindowVisible($window)) "the panel is visible"
+    Check ((Window "Blankr.Hub" "$ProductName tray") -ne [IntPtr]::Zero) "its tray window carries the product's name"
     Window-Shot $window "panel-notes-empty"
 
-    Write-Host "Quick Notes"
-    Panel-Send "testKey" "78,1"   # Ctrl+N
-    $text = [Native]::Child($window, "RICHEDIT50W")
-    Check ($text -ne [IntPtr]::Zero) "a new note has a text area"
-    foreach ($character in "Smoke test note".ToCharArray()) {
-        [Native]::PostMessage($text, 0x0102, [IntPtr][int]$character, [IntPtr]1) | Out-Null
+    try {
+        Write-Host "Quick Notes"
+        Panel-Send "testKey" "78,1"   # Ctrl+N
+        $text = [Native]::Child($window, "RICHEDIT50W")
+        Check ($text -ne [IntPtr]::Zero) "a new note has a text area"
+        foreach ($character in "Smoke test note".ToCharArray()) {
+            [Native]::PostMessage($text, 0x0102, [IntPtr][int]$character, [IntPtr]1) | Out-Null
+        }
+        Rest 2
+        Check ((Query "notes.db" "select body from notes where deleted_at is null") -eq "Smoke test note") `
+            "typing is saved"
+        Window-Shot $window "panel-notes"
+    } catch { Stopped "Quick Notes" $_ }
+
+    try {
+        Write-Host "Clipboard History"
+        Panel-Send "showPanel" "clipboard"
+        Window-Shot $window "panel-clipboard-off"
+        Set-Clipboard "copied before recording was on"
+        Rest 1
+        Check ((Query "clipboard.db" "select count(*) from items") -eq "0") "nothing is recorded until it is turned on"
+        Panel-Send "testTool" "record"
+        Set-Clipboard "hello from the smoke test"
+        Check (Wait-For { (Query "clipboard.db" "select count(*) from items") -eq "1" }) "copied text is recorded"
+
+        $private = [System.Windows.Forms.DataObject]::new()
+        $private.SetData([System.Windows.Forms.DataFormats]::UnicodeText, "marked private by its app")
+        $private.SetData("ExcludeClipboardContentFromMonitorProcessing",
+            [System.IO.MemoryStream]::new([byte[]](1, 0, 0, 0)))
+        [System.Windows.Forms.Clipboard]::SetDataObject($private, $true)
+        Rest 1
+        Set-Clipboard "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+        Rest 1
+        Check ((Query "clipboard.db" "select count(*) from items") -eq "1") `
+            "private copies and access tokens are skipped"
+
+        $image = [System.Drawing.Bitmap]::new(120, 80)
+        $graphics = [System.Drawing.Graphics]::FromImage($image)
+        $graphics.Clear([System.Drawing.Color]::SteelBlue); $graphics.Dispose()
+        [System.Windows.Forms.Clipboard]::SetImage($image)
+        Check (Wait-For { (Query "clipboard.db" "select count(*) from items where title like 'Image 120%'") -eq "1" }) `
+            "a copied image is recorded"
+
+        $files = [System.Collections.Specialized.StringCollection]::new()
+        $files.Add((Join-Path $programs $panelProgram)) | Out-Null
+        [System.Windows.Forms.Clipboard]::SetFileDropList($files)
+        $copied = "select count(*) from items where text like '%$panelProgram'"
+        Check (Wait-For { (Query "clipboard.db" $copied) -eq "1" }) "copied files are recorded"
+        Rest 1
+        Window-Shot $window "panel-clipboard"
+
+        # Reopened, so the newest entry is the one selected.
+        Panel-Send "testKey" "27,0"
+        Panel-Send "showPanel" "clipboard"
+        Panel-Send "testKey" "40,0"   # Down: from the newest to the one before it, the image.
+        Panel-Send "testKey" "13,0"   # Return
+        Check ([System.Windows.Forms.Clipboard]::ContainsImage()) "choosing an entry puts it back on the clipboard"
+        Check ((Query "clipboard.db" "select count(*) from items") -eq "3") "putting it back adds no new entry"
+    } catch { Stopped "Clipboard History" $_ }
+
+    try {
+        Write-Host "Keep Awake and Cleaning Mode"
+        Panel-Send "showPanel" "other"
+        Panel-Send "testTool" "awake"
+        $reason = [regex]::Escape("$ProductName Keep Awake")
+        $requests = (powercfg /requests) -join "`n"
+        Check ($requests -cmatch $reason) "Keep Awake is registered with Windows under the product's name"
+        Window-Shot $window "panel-other-awake"
+        Panel-Send "testTool" "awake"
+        Check (-not (((powercfg /requests) -join "`n") -cmatch $reason)) "switching it off releases it"
+        Panel-Send "testTool" "cleaning"
+        Check ((Window "Blankr.Cleaning" "$ProductName Cleaning Mode") -ne [IntPtr]::Zero) `
+            "Cleaning Mode covers the screen"
+        Screenshot "cleaning"
+        Panel-Send "testExitKeys" "1"
+        Rest 4
+        Check ((Window "Blankr.Cleaning") -eq [IntPtr]::Zero) "holding both Shift keys ends it"
+    } catch { Stopped "Keep Awake and Cleaning Mode" $_ }
+
+    try {
+        Write-Host "Settings and themes"
+        Panel-Send "showPanel" "settings"
+        Check ((Pixel $window 12 12) -eq "0,0,0") "dark and solid is pure black"
+        Window-Shot $window "panel-settings-dark"
+        $names = @(Parts $window | ForEach-Object { $_.Text })
+        Check ($names -ccontains $quitTitle) "settings offer '$quitTitle'"
+        $trayBox = @($names | Where-Object { $_ -like "Keep running in the system tray*" }).Count
+        Check (($trayBox -gt 0) -eq $hasEditor) "only the editor's panel offers to keep running in the tray"
+        Check ($names -ccontains "Theme: System, selected") "the theme follows Windows to begin with"
+
+        Press $window "Theme: Light"
+        Check ((Settings).appearance -eq "light") "choosing a theme saves it"
+        Check ((Pixel $window 12 12) -eq "255,255,255") "Light while Windows is dark turns the panel white"
+        Check ([bool](Button-Named $window "Theme: Light, selected")) "the chosen theme is marked"
+        Window-Shot $window "panel-settings-forced-light"
+        Panel-Send "testTheme" "dark"
+        Check ((Pixel $window 12 12) -eq "0,0,0") "Dark while Windows is dark is black"
+        Panel-Send "testTheme" "system"
+        Check ((Pixel $window 12 12) -eq "0,0,0") "System follows a dark Windows"
+        Set-Personal "AppsUseLightTheme" 1
+        Check ((Pixel $window 12 12) -eq "255,255,255") "switching Windows to light turns the open panel pure white"
+        Window-Shot $window "panel-settings-light"
+        foreach ($tab in "notes", "clipboard", "other") {
+            Panel-Send "showPanel" $tab
+            Window-Shot $window "panel-$tab-light"
+        }
+        Panel-Send "showPanel" "settings"
+        Press $window "Theme: Dark"
+        Check ((Pixel $window 12 12) -eq "0,0,0") "Dark while Windows is light turns the panel black"
+        Window-Shot $window "panel-settings-forced-dark"
+        Panel-Send "testTheme" "light"
+        Check ((Pixel $window 12 12) -eq "255,255,255") "Light while Windows is light is white"
+        Panel-Send "testTheme" "system"
+        Check ((Pixel $window 12 12) -eq "255,255,255") "System follows a light Windows"
+        Set-Personal "AppsUseLightTheme" 0
+        Check ((Pixel $window 12 12) -eq "0,0,0") "and back to pure black"
+
+        Write-Host "The other product"
+        $warning = "$companionName is running too and keeps a history of its own*"
+        Panel-Send "showPanel" "settings"
+        Check (@(Parts $window | Where-Object { $_.Text -clike $warning }).Count -eq 0) `
+            "nothing is said about $companionName while it is not running"
+        $pretend = [Native]::Pretend("$companionId.test.panel")
+        Panel-Send "showPanel" "notes"
+        Panel-Send "showPanel" "settings"
+        Check (@(Parts $window | Where-Object { $_.Text -clike $warning }).Count -eq 1) `
+            "settings say that $companionName keeps a history too"
+        Window-Shot $window "panel-settings-companion"
+        [Native]::DestroyWindow($pretend) | Out-Null
+        $pretend = [IntPtr]::Zero
+    } catch { Stopped "Settings and themes" $_ }
+
+    try {
+        Write-Host "Tabs and System Monitor"
+        Panel-Send "showPanel" "notes"
+        $tabNames = "Quick Notes", "Clipboard History", "System Monitor", "Other"
+        $tabs = @(foreach ($name in $tabNames) { Button-Named $window $name })
+        Check ($tabs.Count -eq 4) "the panel has four tabs"
+        $lefts = @($tabs | ForEach-Object { $_.Area.Left })
+        Check (($lefts -join ",") -eq (($lefts | Sort-Object) -join ",")) "in order: $($tabNames -join ', ')"
+        foreach ($theme in "dark", "light") {
+            Panel-Send "testTheme" $theme
+            Press $window "Quick Notes"
+            Window-Shot $window "panel-tab-notes-$theme"
+            Press $window "Clipboard History"
+            Window-Shot $window "panel-tab-clipboard-$theme"
+            $before = @(Lines "panel" "system reading: ").Count
+            Press $window "System Monitor"
+            Check (Wait-For { @(Lines "panel" "system reading: ").Count -ge $before + 3 } 12) `
+                "the System tab keeps reading while shown ($theme)"
+            Window-Shot $window "panel-tab-system-$theme"
+            $bar = Parts $window | Where-Object { $_.Class -eq "ScrollBar" } | Select-Object -First 1
+            if ($bar) {
+                $page = [Native]::GetParent($bar.Window)
+                foreach ($step in 1..4) { [Native]::Ask($page, 0x0115, 3, $bar.Window.ToInt64()) | Out-Null }
+                Rest 0.5
+                Window-Shot $window "panel-tab-system-$theme-end"
+            }
+            Press $window "Other"
+            Window-Shot $window "panel-tab-other-$theme"
+        }
+        Panel-Send "testTheme" "system"
+        Rest 1
+        $count = @(Lines "panel" "system reading: ").Count
+        Rest 5
+        Check (@(Lines "panel" "system reading: ").Count -eq $count) "reading stops when the tab is left"
+        Panel-Send "showPanel" "system"
+        Check (Wait-For { @(Lines "panel" "system reading: ").Count -gt $count } 8) "and starts again when shown"
+        Panel-Send "testKey" "27,0"
+        Rest 1
+        $count = @(Lines "panel" "system reading: ").Count
+        Rest 5
+        Check (@(Lines "panel" "system reading: ").Count -eq $count) "reading stops when the panel is closed"
+        $measurements.Add("Last reading: $(Lines 'panel' 'system reading: ' | Select-Object -Last 1)")
+        foreach ($line in (Lines "panel" "system reading time: " | Select-Object -First 3)) { $measurements.Add($line) }
+        foreach ($line in (Lines "panel" "system reading time: " | Select-Object -Last 3)) { $measurements.Add($line) }
+    } catch { Stopped "Tabs and System Monitor" $_ }
+
+    try {
+        Write-Host "Glass in the panel"
+        Panel-Send "testGlass" "60"
+        Check ((Settings).glassTransparency -eq 60) "the glass setting is saved"
+        Panel-Send "showPanel" "notes"
+        if ([Native]::Child($window, "RICHEDIT50W") -eq [IntPtr]::Zero) { Panel-Send "testKey" "78,1" }
+        $inside = Inside $window
+        $s = Scale $window
+        $note = Parts $window | Where-Object { $_.Class -eq "RICHEDIT50W" } | Select-Object -First 1
+        $places = [ordered]@{
+            "header" = @(($inside.X + 12 * $s), ($inside.Y + 22 * $s))
+        }
+        if ($note) {
+            $places["note text"] = @((($note.Area.Left + $note.Area.Right) / 2), ($note.Area.Bottom - 12 * $s))
+        } else {
+            Check $false "the notes page has a text area"
+        }
+        Report-Material (Check-Glass $window $places "panel-dark-notes") "Panel"
+        Panel-Send "testTheme" "light"
+        Check-Glass $window $places "panel-light-notes" | Out-Null
+        Panel-Send "testTheme" "dark"
+        Panel-Send "showPanel" "settings"
+        $places = [ordered]@{
+            "header" = @(($inside.X + 12 * $s), ($inside.Y + 22 * $s))
+            "page margin" = @(($inside.X + 8 * $s), ($inside.Y + $inside.Height * 0.6))
+        }
+        $change = Check-Glass $window $places "panel-dark-settings"
+
+        # The slider changes the open panel: more transparency lets more through.
+        $backdrop = Open-Backdrop $window "Red"
+        try {
+            Panel-Send "testGlass" "20"
+            Rest 1
+            $little = @(Spot $places["header"][0] $places["header"][1])
+            Panel-Send "testGlass" "90"
+            Rest 1
+            $much = @(Spot $places["header"][0] $places["header"][1])
+            Note "panel header over red: 20% $($little -join ','), 90% $($much -join ',')"
+            if ($change -gt 10) { Check ($much[0] -gt $little[0]) "more transparency lets more through" }
+            Screenshot "panel-glass-90"
+            Panel-Send "testGlass" "0"
+            Rest 1
+            Check-Solid $places "0,0,0" "no transparency is pure black over any background"
+            Panel-Send "testTheme" "light"
+            Rest 1
+            Check-Solid $places "255,255,255" "and pure white in light"
+        } finally {
+            Close-Backdrop $backdrop $window
+        }
+        Panel-Send "testTheme" "system"
+        Panel-Send "testGlass" "60"
+        Screenshot "panel-dark-glass"
+    } catch { Stopped "Glass in the panel" $_ }
+
+    try {
+        Write-Host "Closing on a click by the clock"
+        Panel-Send "showPanel" "other"
+        $s = Scale $window
+        Raise $window
+        $inside = Inside $window
+        [Native]::Click([int]($inside.X + 50 * $s), [int]($inside.Y + 22 * $s)) | Out-Null
+        Rest 1.5
+        Check ([Native]::IsWindowVisible($window)) "a click on the panel leaves it open"
+        Lower $window
+
+        function Desktop-Point {
+            foreach ($y in 20, 120, 240, 360) {
+                foreach ($x in 20, 140, 320, 520) {
+                    if ([Native]::ClassAt($x, $y) -in "Progman", "WorkerW") { return @($x, $y) }
+                }
+            }
+        }
+        $desktop = @(Desktop-Point)
+        if ($desktop.Count -ne 2) {
+            (New-Object -ComObject Shell.Application).MinimizeAll()
+            Rest 1.5
+            Panel-Send "showPanel" "other"
+            $desktop = @(Desktop-Point)
+        }
+        if ($desktop.Count -eq 2) {
+            [Native]::Click($desktop[0], $desktop[1]) | Out-Null
+            Rest 1.5
+            Check ([Native]::IsWindowVisible($window)) "a click on the desktop leaves it open"
+        } else {
+            Note "no bare desktop could be found to click"
+        }
+
+        $taskbar = Window "Shell_TrayWnd"
+        $notify = [IntPtr]::Zero
+        if ($taskbar -ne [IntPtr]::Zero) {
+            $notify = [Native]::FindWindowEx($taskbar, [IntPtr]::Zero, "TrayNotifyWnd", [NullString]::Value)
+        }
+        $area = if ($notify -ne [IntPtr]::Zero) { Window-Area $notify }
+        if ($area -and $area.Width -gt 60) {
+            if (-not [Native]::IsWindowVisible($window)) { Panel-Send "showPanel" "other" }
+            # The clock stands just inside the right end; the very end shows the desktop.
+            $x = [int]($area.X + $area.Width - 40 * $s)
+            $y = [int]($area.Y + $area.Height / 2)
+            Note "clicking the clock at $x,$y, on a window of class $([Native]::ClassAt($x, $y))"
+            [Native]::Click($x, $y) | Out-Null
+            Check (Wait-For { -not [Native]::IsWindowVisible($window) } 6) "a click on the clock closes the panel"
+            Screenshot "after-clock-click"
+            [Native]::PressEscape()
+            Rest 1
+        } else {
+            Note "this machine shows no notification area; closing on its clicks was not checked"
+        }
+    } catch { Stopped "Closing on a click by the clock" $_ }
+
+    try {
+        Write-Host "Idle, quitting and starting again"
+        Panel-Send "showPanel" "other"
+        Panel-Send "testKey" "27,0"   # Escape
+        Check (-not [Native]::IsWindowVisible($window)) "Escape closes the panel"
+        Rest 5
+        Measure-Idle $panel "Tray helper, panel closed"
+        Panel-Send "testGlass" "0"
+        Panel-Send "testTheme" "light"
+        Panel-Send "quitPanel" "update"
+        Check ($panel.WaitForExit(10000)) "the helper quits when asked"
+        Check ($panel.ExitCode -eq 0) "the helper exits cleanly"
+    } catch { Stopped "Idle and quitting" $_ }
+
+    try {
+        $panel = Start-Program $panelProgram @("--show", "settings") "panel-restart"
+        Check (Wait-For { (Panel-Window) -ne [IntPtr]::Zero }) "the helper starts again"
+        $window = Panel-Window
+        Rest 1.5
+        Check ((Pixel $window 12 12) -eq "255,255,255") "the chosen theme is back after a restart"
+        Panel-Send "testTheme" "system"
+        Panel-Send "quitPanel" "update"
+        Check ($panel.WaitForExit(10000)) "and quits again"
+    } catch { Stopped "Starting again" $_ }
+
+    if (-not $PanelOnly) {
+        $markdown = Join-Path $work "readme.md"
+        "# Smoke test`n`nSome **bold** text, a [link](other.py) and code:`n`n``````python`nprint('hi')`n``````" |
+            Set-Content $markdown
+        $python = Join-Path $work "other.py"
+        "def greet(name):`n    # a comment`n    return f'hello {name}'" | Set-Content $python
+        $plain = Join-Path $work "plain.txt"
+        "Plain note.`n- [ ] something to do" | Set-Content $plain
+
+        function Open-Editor([string[]] $files, [string] $log) {
+            $process = Start-Program "blankr.exe" $files $log
+            Check (Wait-For { $process.Refresh(); $process.MainWindowHandle -ne [IntPtr]::Zero }) "the editor opens"
+            Rest 1.5
+            $process.Refresh()
+            $process
+        }
+
+        function Close-Editor($process) {
+            $quit = Start-Program "blankr.exe" @("--quit") "editor-quit"
+            Check ($quit.WaitForExit(15000)) "--quit returns"
+            Check ($process.WaitForExit(10000)) "the editor closes when asked"
+            Check ($process.ExitCode -eq 0) "the editor exits cleanly"
+        }
+
+        # Empty places of the editor window as it is now.
+        function Editor-Places([IntPtr] $main) {
+            $inside = Inside $main
+            $s = Scale $main
+            $beside = $inside.Width - 44 * $s
+            $places = [ordered]@{
+                "title bar" = @(($inside.X + $inside.Width / 2), ($inside.Y + 16 * $s))
+                "tab bar" = @(($inside.X + $inside.Width - 70 * $s), ($inside.Y + 35 * $s))
+                "tool bar" = @(($inside.X + $inside.Width - 4 * $s), ($inside.Y + $inside.Height * 0.55))
+            }
+            $text = Parts $main | Where-Object { $_.Class -eq "RICHEDIT50W" } | Select-Object -First 1
+            if ($text) {
+                $places["writing area"] = @((($text.Area.Left + $text.Area.Right) / 2), ($text.Area.Bottom - 40 * $s))
+            } else {
+                $places["preview"] = @(($inside.X + $beside / 2), ($inside.Y + $inside.Height - 60 * $s))
+            }
+            $places
+        }
+
+        # How many sampled points of the writing area stand out clearly from its first
+        # one, as seen on screen (a web view does not draw into PrintWindow): 0 is blank.
+        function Drawn([IntPtr] $main) {
+            $inside = Inside $main
+            $s = Scale $main
+            $width = [int]($inside.Width - 110 * $s); $height = [int]($inside.Height - 130 * $s)
+            $picture = [System.Drawing.Bitmap]::new($width, $height)
+            $graphics = [System.Drawing.Graphics]::FromImage($picture)
+            $graphics.CopyFromScreen([int]($inside.X + 20), [int]($inside.Y + 85 * $s), 0, 0, $picture.Size)
+            $first = $picture.GetPixel(0, 0)
+            $count = 0
+            for ($y = 0; $y -lt $height; $y += 3) {
+                for ($x = 0; $x -lt $width; $x += 3) {
+                    $color = $picture.GetPixel($x, $y)
+                    if ([math]::Abs($color.G - $first.G) -gt 60) { $count++ }
+                }
+            }
+            $graphics.Dispose(); $picture.Dispose()
+            $count
+        }
+
+        try {
+            Write-Host "Editor"
+            '{ "runInBackground": true, "glassTransparency": 60, "appearance": "system" }' |
+                Set-Content (Join-Path $data "settings.json")
+            Set-Personal "AppsUseLightTheme" 0
+            $editor = Open-Editor @("`"$python`"", "`"$markdown`"") "editor"
+            $main = $editor.MainWindowHandle
+            $s = Scale $main
+            Check ([Native]::TextOf($main) -ceq "blankr.") "the window is titled blankr."
+            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+            $size = Window-Area $main
+            $wide = [math]::Min([math]::Round(600 * $s), $screen.Width)
+            $high = [math]::Min([math]::Round(600 * $s), $screen.Height)
+            Check ([math]::Abs($size.Width - $wide) -le 1 -and [math]::Abs($size.Height - $high) -le 1) `
+                "it first opens compact and square ($($size.Width) x $($size.Height))"
+            $backdrop = Open-Backdrop $main "Gray"
+            $waited = [System.Diagnostics.Stopwatch]::StartNew()
+            $rendered = Wait-For { (Drawn $main) -gt 50 } 40
+            Check $rendered "the Markdown preview is drawn over glass"
+            $measurements.Add("Markdown preview drawn after $([int]$waited.Elapsed.TotalMilliseconds) ms")
+            Screenshot "editor-markdown"
+            if (-not $rendered) {
+                # Tells a slow or broken web view apart from one that glass hides.
+                Editor-Send "lookFromPanel" "system:0"
+                Rest 3
+                Note "solid window: $(Drawn $main) points drawn"
+                Note "web view processes: $(@(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count)"
+                Screenshot "editor-markdown-solid"
+                Editor-Send "lookFromPanel" "system:60"
+            }
+            Close-Backdrop $backdrop $main
+
+            foreach ($name in "Minimize", "Maximize", "Close") {
+                Check ([bool](Button-Named $main $name)) "the title bar has a $name button"
+            }
+            function Hit([int] $x, [int] $y) { [Native]::Ask($main, 0x0084, 0, ($y * 65536) + $x) }
+            Raise $main
+            foreach ($expected in @(@("Minimize", 8), @("Maximize", 9), @("Close", 20))) {
+                $button = Button-Named $main $expected[0]
+                if ($button) {
+                    $found = Hit (($button.Area.Left + $button.Area.Right) / 2) (($button.Area.Top + $button.Area.Bottom) / 2)
+                    Check ($found -eq $expected[1]) "Windows knows where $($expected[0]) is (hit test $found)"
+                }
+            }
+            $inside = Inside $main
+            $found = Hit ($inside.X + $inside.Width / 2) ($inside.Y + 16 * $s)
+            Check ($found -eq 2) "the title bar drags the window (hit test $found)"
+            $found = Hit ($inside.X + $inside.Width / 2) ($inside.Y + 1)
+            Check ($found -eq 12) "the top edge resizes it (hit test $found)"
+            Lower $main
+            Report-Material (Check-Glass $main (Editor-Places $main) "editor-markdown-dark") "Editor"
+
+            $second = Start-Program "blankr.exe" @("`"$plain`"") "editor-second"
+            Check ($second.WaitForExit(10000)) "a second copy hands its file over and leaves"
+            Rest 2
+            Screenshot "editor-note-dark-glass"
+            $measurements.Add("Editor with three tabs: $(Memory $editor)")
+        } catch { Stopped "Editor" $_ }
+
+        try {
+            Write-Host "Glass in the editor"
+            Check-Glass $main (Editor-Places $main) "editor-note-dark" | Out-Null
+            Editor-Send "testTheme" "light"
+            Check-Glass $main (Editor-Places $main) "editor-note-light" | Out-Null
+            Press $main "Tab other.py"
+            Press $main "Show line numbers"
+            Rest 1
+            $s = Scale $main
+            $inside = Inside $main
+            $places = Editor-Places $main
+            $text = Parts $main | Where-Object { $_.Class -eq "RICHEDIT50W" } | Select-Object -First 1
+            $places["line numbers"] = @(($text.Area.Left - 4 * $s), ($text.Area.Bottom - 40 * $s))
+            $places["status bar"] = @(($inside.X + ($inside.Width - 44 * $s) * 0.6), ($inside.Y + $inside.Height - 8 * $s))
+            Check-Glass $main $places "editor-code-light" | Out-Null
+            Editor-Send "testTheme" "dark"
+            Check-Glass $main $places "editor-code-dark" | Out-Null
+            Editor-Send "testGlass" "0"
+            Raise $main
+            Rest 1
+            Check-Solid $places "0,0,0" "the solid code view is pure black throughout"
+            Editor-Send "testTheme" "light"
+            Rest 1
+            Check-Solid $places "255,255,255" "and pure white in light"
+            Press $main "Hide line numbers"
+            Lower $main
+            Editor-Send "testTheme" "system"
+        } catch { Stopped "Glass in the editor" $_ }
+
+        try {
+            Write-Host "Editor themes"
+            Editor-Send "testGlass" "0"
+            Check (Wait-For { (Window "Blankr.Messages" "$testId.panel") -ne [IntPtr]::Zero }) `
+                "the editor starts the tray helper"
+            foreach ($tab in "Tab readme.md", "Tab plain") {
+                Press $main $tab
+                Rest 2
+                Raise $main
+                $places = Editor-Places $main
+                $short = $tab.Substring(4)
+                foreach ($case in @(
+                        @{ Windows = 0; Theme = "light"; Color = "255,255,255"; What = "Light while Windows is dark" },
+                        @{ Windows = 0; Theme = "dark"; Color = "0,0,0"; What = "Dark while Windows is dark" },
+                        @{ Windows = 0; Theme = "system"; Color = "0,0,0"; What = "System on a dark Windows" },
+                        @{ Windows = 1; Theme = "dark"; Color = "0,0,0"; What = "Dark while Windows is light" },
+                        @{ Windows = 1; Theme = "light"; Color = "255,255,255"; What = "Light while Windows is light" },
+                        @{ Windows = 1; Theme = "system"; Color = "255,255,255"; What = "System on a light Windows" })) {
+                    Set-Personal "AppsUseLightTheme" $case.Windows
+                    Editor-Send "testTheme" $case.Theme
+                    Check ((Settings).appearance -eq $case.Theme) "the editor saves the theme ($($case.Theme))"
+                    Rest 1.5
+                    Check-Solid $places $case.Color "$($case.What): $short is solid $($case.Color)"
+                    Screenshot "editor-$short-windows$($case.Windows)-$($case.Theme)"
+                }
+                Lower $main
+            }
+            # Windows is light here, and both programs follow it.
+            Panel-Send "testTheme" "dark"
+            Raise $main
+            Rest 1
+            Check-Solid (Editor-Places $main) "0,0,0" "a theme chosen in the panel reaches the editor"
+            Lower $main
+            Editor-Send "testTheme" "light"
+            Panel-Send "showPanel" "settings"
+            $window = Panel-Window
+            Check ((Pixel $window 12 12) -eq "255,255,255") "a theme chosen in the editor reaches the panel"
+            Panel-Send "testKey" "87,1"   # Ctrl+W closes the panel.
+            Set-Personal "AppsUseLightTheme" 0
+            Editor-Send "testTheme" "system"
+            Raise $main
+            Rest 1
+            Check-Solid (Editor-Places $main) "0,0,0" "the open editor follows Windows back to pure black"
+            Screenshot "editor-note-dark"
+            Press $main "Appearance: System, Light or Dark"
+            Check (Wait-For { [Native]::Shown("#32768") -ne [IntPtr]::Zero } 5) "the appearance button opens a menu"
+            Screenshot "editor-appearance-menu"
+            [Native]::Ask($main, 0x001F, 0, 0) | Out-Null   # Closes the menu.
+            Check (Wait-For { [Native]::Shown("#32768") -eq [IntPtr]::Zero } 5) "and the menu closes"
+            Lower $main
+        } catch { Stopped "Editor themes" $_ }
+
+        try {
+            Write-Host "Editor window"
+            Editor-Send "testTheme" "light"
+            [Native]::SetWindowPos($main, [IntPtr]::Zero, 60, 40, 700, 560, 0x14) | Out-Null
+            Rest 1
+            Close-Editor $editor
+            $editor = Open-Editor @() "editor-restart"
+            $main = $editor.MainWindowHandle
+            $size = Window-Area $main
+            Check ($size.X -eq 60 -and $size.Y -eq 40 -and $size.Width -eq 700 -and $size.Height -eq 560) `
+                "its place and size are back after a restart ($($size.X),$($size.Y) $($size.Width) x $($size.Height))"
+            Raise $main
+            Rest 1
+            Check-Solid (Editor-Places $main) "255,255,255" "and so is the chosen theme"
+            Lower $main
+            Editor-Send "testTheme" "system"
+
+            $s = Scale $main
+            [Native]::SetWindowPos($main, [IntPtr]::Zero, 0, 0, 100, 100, 0x16) | Out-Null
+            Rest 1
+            $size = Window-Area $main
+            Check ([math]::Abs($size.Width - 460 * $s) -le 1 -and [math]::Abs($size.Height - 420 * $s) -le 1) `
+                "it can't be made smaller than 460 x 420 ($($size.Width) x $($size.Height))"
+            Press $main "Tab plain"
+            $inside = Inside $main
+            foreach ($name in "Minimize", "Close", "New tab", "Bold", "Quick Notes & Clipboard",
+                    "Appearance: System, Light or Dark", "About blankr.") {
+                $button = Button-Named $main $name
+                Check ($button -and $button.Area.Left -ge $inside.X -and $button.Area.Top -ge $inside.Y -and
+                    $button.Area.Right -le $inside.X + $inside.Width -and
+                    $button.Area.Bottom -le $inside.Y + $inside.Height) "at its smallest, '$name' is in view"
+            }
+            Raise $main
+            Rest 0.5
+            Screenshot "editor-smallest"
+            Press $main "Tab readme.md"
+            Rest 1.5
+            Screenshot "editor-smallest-markdown"
+            Press $main "Tab plain"
+            Lower $main
+
+            $before = Window-Area $main
+            $text = [Native]::Child($main, "RICHEDIT50W")
+            [Native]::PostMessage($text, 0x0100, [IntPtr]0x7A, [IntPtr]1) | Out-Null   # F11
+            $whole = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            Check (Wait-For {
+                    $now = Window-Area $main
+                    $now.X -eq 0 -and $now.Y -eq 0 -and $now.Width -eq $whole.Width -and $now.Height -eq $whole.Height
+                } 5) "F11 fills the screen"
+            Rest 1
+            Check (-not (Button-Named $main "Close")) "full screen has no title bar"
+            Screenshot "editor-full-screen"
+            [Native]::PostMessage($text, 0x0100, [IntPtr]0x7A, [IntPtr]1) | Out-Null
+            Check (Wait-For {
+                    $now = Window-Area $main
+                    $now.Width -eq $before.Width -and $now.Height -eq $before.Height
+                } 5) "F11 again brings the window back"
+            Check ([bool](Button-Named $main "Close")) "with its title bar"
+
+            [Native]::SetWindowPos($main, [IntPtr]::Zero, 60, 40, 700, 560, 0x14) | Out-Null
+            Press $main "Maximize"
+            Check (Wait-For { [Native]::IsZoomed($main) } 5) "the Maximize button maximizes"
+            Check ([bool](Button-Named $main "Restore")) "and turns into Restore"
+            Raise $main
+            Rest 0.5
+            Screenshot "editor-maximized"
+            Lower $main
+            Close-Editor $editor
+            $editor = Open-Editor @() "editor-maximized"
+            $main = $editor.MainWindowHandle
+            Check ([Native]::IsZoomed($main)) "maximized is back after a restart"
+            Press $main "Restore"
+            $size = Window-Area $main
+            Check ($size.Width -eq 700 -and $size.Height -eq 560) `
+                "restoring returns to the earlier size ($($size.Width) x $($size.Height))"
+            Press $main "Minimize"
+            Check (Wait-For { [Native]::IsIconic($main) } 5) "the Minimize button minimizes"
+            [Native]::ShowWindow($main, 9) | Out-Null
+            Check (Wait-For { -not [Native]::IsIconic($main) } 5) "and the window comes back"
+            Rest 3
+            Measure-Idle $editor "Editor, nothing happening"
+            Press $main "Close"
+            Check ($editor.WaitForExit(10000)) "the Close button closes the editor"
+            Check ($editor.ExitCode -eq 0) "which exits cleanly"
+            $editor = Open-Editor @() "editor-last"
+            Close-Editor $editor
+            Check (Test-Path (Join-Path $data "session.json")) "the session is saved"
+        } catch { Stopped "Editor window" $_ }
     }
-    Start-Sleep -Seconds 2
-    Check ((Query "notes.db" "select body from notes where deleted_at is null") -eq "Smoke test note") "typing is saved"
-    Window-Shot $window "panel-notes"
-
-    Write-Host "Clipboard History"
-    Panel-Send "showPanel" "clipboard"
-    Window-Shot $window "panel-clipboard-off"
-    Set-Clipboard "copied before recording was on"
-    Start-Sleep -Seconds 1
-    Check ((Query "clipboard.db" "select count(*) from items") -eq "0") "nothing is recorded until it is turned on"
-    Panel-Send "testTool" "record"
-    Set-Clipboard "hello from the smoke test"
-    Check (Wait-For { (Query "clipboard.db" "select count(*) from items") -eq "1" }) "copied text is recorded"
-
-    $private = [System.Windows.Forms.DataObject]::new()
-    $private.SetData([System.Windows.Forms.DataFormats]::UnicodeText, "marked private by its app")
-    $private.SetData("ExcludeClipboardContentFromMonitorProcessing",
-        [System.IO.MemoryStream]::new([byte[]](1, 0, 0, 0)))
-    [System.Windows.Forms.Clipboard]::SetDataObject($private, $true)
-    Start-Sleep -Seconds 1
-    Set-Clipboard "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
-    Start-Sleep -Seconds 1
-    Check ((Query "clipboard.db" "select count(*) from items") -eq "1") "private copies and access tokens are skipped"
-
-    $image = [System.Drawing.Bitmap]::new(120, 80)
-    $graphics = [System.Drawing.Graphics]::FromImage($image)
-    $graphics.Clear([System.Drawing.Color]::SteelBlue); $graphics.Dispose()
-    [System.Windows.Forms.Clipboard]::SetImage($image)
-    Check (Wait-For { (Query "clipboard.db" "select count(*) from items where title like 'Image 120%'") -eq "1" }) `
-        "a copied image is recorded"
-
-    $files = [System.Collections.Specialized.StringCollection]::new()
-    $files.Add((Join-Path $programs "Blankr.exe")) | Out-Null
-    [System.Windows.Forms.Clipboard]::SetFileDropList($files)
-    Check (Wait-For { (Query "clipboard.db" "select count(*) from items where text like '%Blankr.exe'") -eq "1" }) `
-        "copied files are recorded"
-    Start-Sleep -Seconds 1
-    Window-Shot $window "panel-clipboard"
-
-    # Reopened, so the newest entry is the one selected.
-    Panel-Send "testKey" "27,0"
-    Panel-Send "showPanel" "clipboard"
-    Panel-Send "testKey" "40,0"   # Down: from the newest to the one before it, the image.
-    Panel-Send "testKey" "13,0"   # Return
-    Check ([System.Windows.Forms.Clipboard]::ContainsImage()) "choosing an entry puts it back on the clipboard"
-    Check ((Query "clipboard.db" "select count(*) from items") -eq "3") "putting it back adds no new entry"
-
-    Write-Host "Keep Awake and Cleaning Mode"
-    Panel-Send "showPanel" "other"
-    Panel-Send "testTool" "awake"
-    $requests = (powercfg /requests) -join "`n"
-    Check ($requests -match "Blankr\. Keep Awake") "Keep Awake is registered with Windows"
-    Window-Shot $window "panel-other-awake"
-    Panel-Send "testTool" "awake"
-    Check (-not (((powercfg /requests) -join "`n") -match "Blankr\. Keep Awake")) "switching it off releases it"
-    Panel-Send "testTool" "cleaning"
-    Check ((Window "Blankr.Cleaning") -ne [IntPtr]::Zero) "Cleaning Mode covers the screen"
-    Screenshot "cleaning"
-    Panel-Send "testExitKeys" "1"
-    Start-Sleep -Seconds 4
-    Check ((Window "Blankr.Cleaning") -eq [IntPtr]::Zero) "holding both Shift keys ends it"
-
-    Write-Host "Settings and appearance"
-    Panel-Send "showPanel" "settings"
-    Check ((Pixel $window 12 12) -eq "0,0,0") "dark and solid is pure black"
-    Window-Shot $window "panel-settings-dark"
-    Panel-Send "testGlass" "60"
-    Check ((Settings).glassTransparency -eq 60) "the glass setting is saved"
-    Screenshot "panel-dark-glass"
-    Set-Personal "AppsUseLightTheme" 1
-    Screenshot "panel-light-glass"
-    Panel-Send "testGlass" "0"
-    Check ((Pixel $window 12 12) -eq "255,255,255") "switching Windows to light turns the open panel pure white"
-    Window-Shot $window "panel-settings-light"
-    foreach ($tab in "notes", "clipboard", "other") {
-        Panel-Send "showPanel" $tab
-        Window-Shot $window "panel-$tab-light"
+    if (-not $installedDataBefore) {
+        Check (-not (Test-Path $installedData)) "the test copy left %APPDATA%\$DataFolder alone"
     }
-    Set-Personal "AppsUseLightTheme" 0
-    Check ((Pixel $window 12 12) -eq "0,0,0") "and back to pure black"
-    Panel-Send "testGlass" "60"
-    Panel-Send "testKey" "27,0"   # Escape closes the panel.
-    Check (-not [Native]::IsWindowVisible($window)) "Escape closes the panel"
-    Start-Sleep -Seconds 5
-    $measurements.Add("Tray helper, panel closed: $(Memory $panel)")
-    $before = $panel.TotalProcessorTime
-    Start-Sleep -Seconds 10
-    $panel.Refresh()
-    $used = ($panel.TotalProcessorTime - $before).TotalMilliseconds
-    $measurements.Add("Tray helper, processor time over 10 idle seconds: $used ms")
-    Panel-Send "quitPanel" "update"
-    Check ($panel.WaitForExit(10000)) "the helper quits when asked"
-    Check ($panel.ExitCode -eq 0) "the helper exits cleanly"
-
-    Write-Host "Editor"
-    $markdown = Join-Path $work "readme.md"
-    "# Smoke test`n`nSome **bold** text, a [link](other.py) and code:`n`n``````python`nprint('hi')`n``````" |
-        Set-Content $markdown
-    $python = Join-Path $work "other.py"
-    "def greet(name):`n    # a comment`n    return f'hello {name}'" | Set-Content $python
-    $plain = Join-Path $work "plain.txt"
-    "Plain note.`n- [ ] something to do" | Set-Content $plain
-    $editor = Start-Program "Blankr.exe" @("`"$python`"", "`"$markdown`"") "editor"
-    Check (Wait-For { $editor.Refresh(); $editor.MainWindowHandle -ne [IntPtr]::Zero }) "the editor opens"
-    $editor.Refresh()
-    $main = $editor.MainWindowHandle
-    $waited = [System.Diagnostics.Stopwatch]::StartNew()
-    $rendered = Wait-For { (Drawn $main) -gt 50 } 40
-    Check $rendered "the Markdown preview is drawn over glass"
-    $measurements.Add("Markdown preview drawn after $([int]$waited.Elapsed.TotalMilliseconds) ms")
-    Screenshot "editor-markdown"
-    Check ((Screen-Pixel $main 30 -60) -eq "0,0,0") "the dark preview is on pure black"
-    if (-not $rendered) {
-        # Tells a slow or broken web view apart from one that glass hides.
-        $settings = Settings
-        $settings.glassTransparency = 0
-        $settings | ConvertTo-Json | Set-Content (Join-Path $data "settings.json")
-        [Native]::Send("com.blankr.app.test.editor", "appearanceChanged`00") | Out-Null
-        Start-Sleep -Seconds 3
-        Write-Host "  note  solid window: $(Drawn $main) points drawn"
-        Write-Host "  note  web view processes: $(@(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count)"
-        Screenshot "editor-markdown-solid"
-        $settings.glassTransparency = 60
-        $settings | ConvertTo-Json | Set-Content (Join-Path $data "settings.json")
-        [Native]::Send("com.blankr.app.test.editor", "appearanceChanged`00") | Out-Null
-    }
-    $second = Start-Program "Blankr.exe" @("`"$plain`"") "editor-second"
-    Check ($second.WaitForExit(10000)) "a second copy hands its file over and leaves"
-    Start-Sleep -Seconds 2
-    Screenshot "editor-note-dark-glass"
-    $measurements.Add("Editor with three tabs: $(Memory $editor)")
-    Set-Personal "AppsUseLightTheme" 1
-    Screenshot "editor-note-light-glass"
-    # The panel has quit, so the test writes the setting the slider would.
-    $settings = Settings
-    $settings.glassTransparency = 0
-    $settings | ConvertTo-Json | Set-Content (Join-Path $data "settings.json")
-    [Native]::Send("com.blankr.app.test.editor", "appearanceChanged`00") | Out-Null
-    Start-Sleep -Seconds 1
-    Screenshot "editor-note-light"
-    Check ((Pixel $main -12 200) -eq "255,255,255") "the light toolbar is pure white when solid"
-    Check ((Pixel $main 30 -60) -eq "255,255,255") "the light writing area is pure white"
-    Set-Personal "AppsUseLightTheme" 0
-    Screenshot "editor-note-dark"
-    Check ((Pixel $main -12 200) -eq "0,0,0") "the open editor follows Windows back to pure black"
-    Check ((Pixel $main 30 -60) -eq "0,0,0") "the dark writing area is pure black"
-    $quit = Start-Program "Blankr.exe" @("--quit") "editor-quit"
-    Check ($quit.WaitForExit(15000)) "--quit returns"
-    Check ($editor.WaitForExit(10000)) "the editor closes when asked"
-    Check ($editor.ExitCode -eq 0) "the editor exits cleanly"
-    Check (Test-Path (Join-Path $data "session.json")) "the session is saved"
 }
 finally {
     Set-Personal "AppsUseLightTheme" $themeBefore
     Set-Personal "EnableTransparency" $effectsBefore
-    foreach ($process in $panel, $editor) {
-        if ($process -and -not $process.HasExited) { $process.Kill() }
-    }
+    if ($pretend -ne [IntPtr]::Zero) { [Native]::DestroyWindow($pretend) | Out-Null }
+    # Including a helper the editor started.
+    Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($programs) } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
     $panics = Get-ChildItem $Output -Filter *.err.txt | Select-String -Pattern "panicked"
     Check (-not $panics) "nothing crashed"
     Get-ChildItem $Output -Filter *.err.txt | Where-Object Length | ForEach-Object {
-        Write-Host "--- $($_.Name)"; Get-Content $_.FullName
+        Write-Host "--- $($_.Name)"
+        # Readings come every two seconds; the checks above already looked at them.
+        Get-Content $_.FullName | Where-Object { $_ -notlike "system reading*" }
     }
     $measurements | Set-Content (Join-Path $Output "measurements.txt")
     $measurements | ForEach-Object { Write-Host $_ }
 }
 
 if ($failures.Count) {
-    Write-Host "$($failures.Count) check(s) failed."
+    Write-Host "$($failures.Count) check(s) failed:"
+    $failures | ForEach-Object { Write-Host "  $_" }
     exit 1
 }
 Write-Host "All checks passed."

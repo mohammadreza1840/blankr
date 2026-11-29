@@ -16,10 +16,10 @@ pub use prefs::Prefs;
 pub use text::{apply_edit, toggle_checkbox_at};
 pub use view::{Backdrop, Edge};
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
 
-use blankr_core::theme::{self, Pair, Rgba};
+use blankr_core::theme::{self, Appearance, Pair, Rgba};
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -44,14 +44,14 @@ pub fn mtm() -> MainThreadMarker {
     MainThreadMarker::new().expect("must run on the main thread")
 }
 
-/// The identifier of the running bundle, or the editor's when unbundled.
+/// The identifier of the running bundle, or the app's when unbundled.
 pub fn bundle_id() -> String {
-    NSBundle::mainBundle().bundleIdentifier().map_or_else(|| crate::APP_ID.to_owned(), |s| s.to_string())
+    NSBundle::mainBundle().bundleIdentifier().map_or_else(|| crate::product().id.to_owned(), |s| s.to_string())
 }
 
-/// The editor's identifier, whichever of the two programs asks. Preferences and messages
-/// are keyed on it, which also keeps test builds apart from the installed app.
-pub fn editor_id() -> String {
+/// The app's identifier, whichever of its programs asks. Preferences and messages are
+/// keyed on it, which also keeps test builds apart from the installed app.
+pub fn app_id() -> String {
     let id = bundle_id();
     id.strip_suffix(crate::PANEL_SUFFIX).map(str::to_owned).unwrap_or(id)
 }
@@ -98,14 +98,59 @@ chrome_colors! {
     idle_tab = IDLE_TAB;
 }
 
-/// Windows follow the system's light or dark appearance by themselves. Tests, which must
-/// not change the computer's settings, force one on their own copy instead.
-#[cfg(feature = "test-hooks")]
-pub fn force_appearance(dark: bool) {
+thread_local! {
+    static CHOSEN: Cell<Appearance> = const { Cell::new(Appearance::System) };
+    /// Tests, which must not change the computer's settings, pretend the system is light
+    /// or dark for their own copy.
+    static PRETENDED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Makes this program follow the system's appearance, or keep to light or dark.
+pub fn use_appearance(appearance: Appearance) {
+    CHOSEN.set(appearance);
+    let dark = match appearance {
+        Appearance::System => PRETENDED.get(),
+        Appearance::Light => Some(false),
+        Appearance::Dark => Some(true),
+    };
     // SAFETY: AppKit's appearance name constants.
-    let name = unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
-    let appearance = NSAppearance::appearanceNamed(name);
-    objc2_app_kit::NSApplication::sharedApplication(mtm()).setAppearance(appearance.as_deref());
+    let named = |dark| unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
+    let chosen = dark.and_then(|dark| NSAppearance::appearanceNamed(named(dark)));
+    // Without one, the windows follow the system by themselves.
+    objc2_app_kit::NSApplication::sharedApplication(mtm()).setAppearance(chosen.as_deref());
+}
+
+/// Tests can keep every window off the screen, out of the way of whoever is working.
+pub fn offscreen() -> bool {
+    cfg!(feature = "test-hooks") && std::env::var_os("BLANKR_TEST_OFFSCREEN").is_some()
+}
+
+/// Or under every ordinary window, where the system still composes their glass for a
+/// screen capture but they cover nobody's work.
+pub fn underneath() -> bool {
+    cfg!(feature = "test-hooks") && std::env::var_os("BLANKR_TEST_UNDERNEATH").is_some()
+}
+
+/// Draws a view into a PNG file without it having to be on screen. Glass, which the
+/// system composes, is not part of the picture.
+#[cfg(feature = "test-hooks")]
+pub fn snapshot(view: &objc2_app_kit::NSView, path: &str) {
+    use objc2_app_kit::NSBitmapImageFileType;
+    view.layoutSubtreeIfNeeded();
+    let bounds = view.bounds();
+    let Some(picture) = view.bitmapImageRepForCachingDisplayInRect(bounds) else { return };
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &picture);
+    let properties = objc2_foundation::NSDictionary::new();
+    // SAFETY: no properties are passed.
+    let data = unsafe { picture.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties) };
+    let written = data.is_some_and(|data| data.writeToFile_atomically(&ns(path), true));
+    eprintln!("snapshot {path}: {written}");
+}
+
+#[cfg(feature = "test-hooks")]
+pub fn pretend_system_appearance(dark: bool) {
+    PRETENDED.set(Some(dark));
+    use_appearance(CHOSEN.get());
 }
 
 // Text and symbols

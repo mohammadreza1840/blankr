@@ -9,15 +9,15 @@ mod platform;
 mod preview;
 mod sidepanel;
 mod tabbar;
+mod titlebar;
 
 use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
 use app::App;
 use blankr_ui::messages;
-use blankr_ui::win::{app_id, listen, message_loop, observe, post, running, single_instance, start_up};
+use blankr_ui::win::{app_id, listen, message_loop, observe, post, running, single_instance, start_up, wait_until};
 
 /// Between two copies of the editor: files for the one already running.
 const OPEN_FILES: &str = "openFiles";
@@ -33,16 +33,6 @@ thread_local! {
 fn with<R>(action: impl FnOnce(&App) -> R) -> Option<R> {
     let app = APP.with(|app| app.get().cloned())?;
     Some(action(&app))
-}
-
-/// Gives another copy a moment to finish starting or stopping.
-fn wait_until(done: impl Fn() -> bool) {
-    for _ in 0..50 {
-        if done() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 pub fn run() {
@@ -77,10 +67,20 @@ pub fn run() {
     observe(QUIT, |_| {
         with(App::close);
     });
-    observe(messages::APPEARANCE_CHANGED, |_| {
-        with(App::apply_appearance);
+    observe(messages::LOOK_FROM_PANEL, |look| {
+        with(|app| app.look_received(&look));
     });
     observe(messages::BACKGROUND_CHANGED, |_| {});
+    #[cfg(feature = "test-hooks")]
+    {
+        // The same as choosing in the side panel's menu, or moving the panel's slider.
+        observe("testTheme", |value| {
+            with(|app| app.choose_appearance(blankr_core::theme::Appearance::from_key(&value)));
+        });
+        observe("testGlass", |value| {
+            with(|app| app.choose_transparency(value.parse().unwrap_or(0)));
+        });
+    }
 
     let app = Rc::new(App::new(app::create_window()));
     APP.with(|slot| {

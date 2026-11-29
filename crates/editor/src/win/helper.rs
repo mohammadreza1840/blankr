@@ -6,12 +6,12 @@ use std::process::Command;
 
 use blankr_core::VERSION;
 use blankr_ui::win::{Prefs, after, post, running};
-use blankr_ui::{keys, messages};
+use blankr_ui::{keys, messages, product};
 
 const PANEL: &str = "panel";
 
 fn program() -> Option<PathBuf> {
-    let beside = std::env::current_exe().ok()?.with_file_name("BlankrPanel.exe");
+    let beside = std::env::current_exe().ok()?.with_file_name("blankrPanel.exe");
     beside.is_file().then_some(beside)
 }
 
@@ -23,7 +23,7 @@ fn launch(show: Option<&str>) {
         command.args(["--show", tab]);
     }
     if let Err(error) = command.spawn() {
-        eprintln!("Blankr. could not start the tray helper: {error}");
+        eprintln!("{} could not start the tray helper: {error}", product().name);
     }
 }
 

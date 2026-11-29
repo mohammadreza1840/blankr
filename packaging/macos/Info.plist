@@ -2,12 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- Matches the folder name, so the Finder uses the name in InfoPlist.strings. -->
 	<key>CFBundleDisplayName</key>
-	<string>Blankr.</string>
+	<string>blankr</string>
+	<key>LSHasLocalizedDisplayName</key>
+	<true/>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
 	<key>CFBundleName</key>
-	<string>Blankr.</string>
+	<string>blankr.</string>
 	<key>CFBundleExecutable</key>
-	<string>Blankr</string>
+	<string>blankr</string>
 	<key>CFBundleIdentifier</key>
 	<string>__BUNDLE_ID__</string>
 	<key>CFBundleInfoDictionaryVersion</key>

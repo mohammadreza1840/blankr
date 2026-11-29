@@ -1,4 +1,4 @@
-; The files Blankr. is offered for under "Open with". It never takes over a default.
+; The files blankr. is offered for under "Open with". It never takes over a default.
 !macro EachFileType ACTION
   !insertmacro ${ACTION} "txt"
   !insertmacro ${ACTION} "rtf"

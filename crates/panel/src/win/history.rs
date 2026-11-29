@@ -3,8 +3,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use blankr_core::theme::{ACCENT, CHROME, DANGER, EDITOR_BG, Rgba, SECONDARY_TEXT, SEPARATOR, TERTIARY_TEXT, TEXT};
+use blankr_core::theme::{ACCENT, BASE, DANGER, Rgba, SECONDARY_TEXT, SEPARATOR, TERTIARY_TEXT, TEXT};
 use blankr_store::{Item, Kind, now, search};
+use blankr_ui::product;
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use blankr_ui::win::windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
@@ -13,12 +14,13 @@ use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::windows::core::{HSTRING, w};
 use blankr_ui::win::{
     Align, Button, Canvas, Debounce, Font, Image, MenuItem, Surface, after, blend, client_size, create_control,
-    cursor_position, focus, icon_font, invalidate, move_window, popup_menu, send, set_colors, set_list_drawing,
-    set_window_text, show, style_scrollbars, subclass, text_width, themed, tooltip, wide, window_text,
+    cursor_position, focus, icon_font, ink, invalidate, move_window, popup_menu, send, set_colors, set_label_font,
+    set_list_drawing, set_window_text, show, style_scrollbars, subclass, text_width, themed, tooltip, wide,
+    window_fill, window_text,
 };
 
 use super::app::{App, Choice};
-use super::page::{Label, Style, paint_label, set_font, set_text, text};
+use super::page::{Label, Style, paint_label, plain, set_font, set_text, text};
 
 const SEARCH: f64 = 40.0;
 const FOOTER: f64 = 28.0;
@@ -112,8 +114,9 @@ pub struct HistoryView {
     hovered: Cell<Option<usize>>,
 }
 
-fn chrome() -> Rgba {
-    themed(CHROME)
+/// The solid color under the list, which glass blends as a whole.
+fn solid() -> Rgba {
+    themed(BASE)
 }
 
 fn item_at(list: HWND, point: isize) -> Option<usize> {
@@ -127,15 +130,14 @@ impl HistoryView {
         let view = Surface::new(
             parent,
             |canvas| {
-                canvas.fill(canvas.bounds(), chrome());
+                canvas.fill(canvas.bounds(), window_fill());
                 let scale = f64::from(canvas.width) / super::window::WIDTH;
                 let px = |v: f64| (v * scale).round() as i32;
                 let field = RECT { left: px(10.0), top: px(7.0), right: canvas.width - px(10.0), bottom: px(33.0) };
-                canvas.round(field, 6.0 * scale, themed(EDITOR_BG));
-                canvas.outline(field, 6.0 * scale, blend(themed(SEPARATOR), chrome()), 1.0);
-                let glass = RECT { right: field.left + px(26.0), ..field };
-                let tint = blend(themed(TERTIARY_TEXT), themed(EDITOR_BG));
-                canvas.text("\u{E721}", glass, &icon_font(12.0 * scale), tint, Align::Center);
+                canvas.outline(field, 6.0 * scale, themed(SEPARATOR), 1.0);
+                let symbol = RECT { right: field.left + px(26.0), ..field };
+                let tint = ink(themed(TERTIARY_TEXT));
+                canvas.text("\u{E721}", symbol, &icon_font(12.0 * scale), tint, Align::Center);
             },
             |_, message, wparam: WPARAM, _| {
                 if message == WM_COMMAND && (wparam.0 >> 16) as u32 == EN_CHANGE {
@@ -224,19 +226,13 @@ impl HistoryView {
             }),
         );
 
-        let notice = Surface::new(view.hwnd, |canvas| canvas.fill(canvas.bounds(), chrome()), |_, _, _, _| None);
-        // SS_CENTER is set after creation, below.
-        let message_text = text(notice.hwnd, "", Style::new(13.0, themed(SECONDARY_TEXT), chrome()));
-        // SAFETY: centering the text of a control of this thread.
-        unsafe {
-            let style = GetWindowLongPtrW(message_text, GWL_STYLE);
-            SetWindowLongPtrW(message_text, GWL_STYLE, style | 1);
-        }
+        let notice = Surface::new(view.hwnd, |canvas| canvas.fill(canvas.bounds(), window_fill()), |_, _, _, _| None);
+        let message_text = text(notice.hwnd, "", Style::new(13.0, themed(SECONDARY_TEXT), plain()), Align::Center);
         let notice_button = Button::new(notice.hwnd, "Turn On", move |canvas, state| {
             let scale = f64::from(canvas.height) / 30.0;
             let font = Font::semibold(13.0 * scale);
             let label = Label { text: "Turn On", font, color: themed(TEXT), prominent: true, scale };
-            paint_label(canvas, state, chrome(), label);
+            paint_label(canvas, state, plain(), label);
         })
         .on_click(|| {
             after(0.0, || {
@@ -250,12 +246,12 @@ impl HistoryView {
         let footer = Surface::new(
             view.hwnd,
             |canvas| {
-                canvas.fill(canvas.bounds(), chrome());
-                canvas.fill(RECT { bottom: 1, ..canvas.bounds() }, blend(themed(SEPARATOR), chrome()));
+                canvas.fill(canvas.bounds(), window_fill());
+                canvas.fill(RECT { bottom: 1, ..canvas.bounds() }, themed(SEPARATOR));
             },
             |_, _, _, _| None,
         );
-        let count = text(footer.hwnd, "", Style::new(11.0, themed(TERTIARY_TEXT), chrome()));
+        let count = text(footer.hwnd, "", Style::new(11.0, themed(TERTIARY_TEXT), plain()), Align::Left);
         let clear = Button::new(footer.hwnd, "Clear", |_, _| {}).on_click(|| {
             super::with(|app| app.with_history_view(|view| view.clear_pressed(app)));
         });
@@ -292,21 +288,21 @@ impl HistoryView {
         let area = (height - top - bottom).max(0);
         move_window(self.list, px(4.0), top, width - px(4.0), area);
         move_window(self.notice.hwnd, 0, top, width, area);
-        set_font(self.message_text, 13.0 * scale, 400);
+        set_label_font(self.message_text, Font::ui(13.0 * scale));
         move_window(self.message_text, px(30.0), px(86.0), width - px(60.0), px(140.0));
         self.notice_button.place((width - px(110.0)) / 2, px(236.0), px(110.0), px(30.0));
         move_window(self.footer.hwnd, 0, height - bottom, width, bottom);
-        set_font(self.count, 11.0 * scale, 400);
+        set_label_font(self.count, Font::ui(11.0 * scale));
         move_window(self.count, px(10.0), px(7.0), px(260.0), px(16.0));
         self.clear.place(width - px(104.0), px(3.0), px(96.0), px(22.0));
         self.apply_colors();
     }
 
     pub fn apply_colors(&self) {
-        set_colors(self.search, themed(TEXT), themed(EDITOR_BG));
-        set_colors(self.list, themed(TEXT), chrome());
-        set_colors(self.message_text, blend(themed(SECONDARY_TEXT), chrome()), chrome());
-        set_colors(self.count, blend(themed(TERTIARY_TEXT), chrome()), chrome());
+        set_colors(self.search, themed(TEXT), solid());
+        set_colors(self.list, themed(TEXT), solid());
+        set_colors(self.message_text, themed(SECONDARY_TEXT), plain());
+        set_colors(self.count, themed(TERTIARY_TEXT), plain());
         style_scrollbars(self.list);
     }
 
@@ -355,7 +351,7 @@ impl HistoryView {
         let selected = self.selected().map(|(id, _)| id);
         let settings = app.settings();
         let items = app.history.borrow().list(settings.sort).unwrap_or_else(|e| {
-            eprintln!("Blankr: reading history failed: {e}");
+            eprintln!("{}: reading history failed: {e}", product().name);
             Vec::new()
         });
         *self.items.borrow_mut() = items;
@@ -416,18 +412,19 @@ impl HistoryView {
             Notice::None
         };
         let message = match notice {
-            Notice::Off => {
-                "Clipboard history is off.\n\nWhen on, Blankr. keeps what you copy on this computer only, so you \
-                 can find and paste it again. Passwords marked private are skipped."
-            }
-            Notice::Empty => "Nothing yet. Copy something and it will appear here.",
-            Notice::NoMatch => "No matches.",
-            Notice::None => "",
+            Notice::Off => format!(
+                "Clipboard history is off.\n\nWhen on, {} keeps what you copy on this computer only, so you can find \
+                 and paste it again. Passwords marked private are skipped.",
+                product().name
+            ),
+            Notice::Empty => "Nothing yet. Copy something and it will appear here.".to_owned(),
+            Notice::NoMatch => "No matches.".to_owned(),
+            Notice::None => String::new(),
         };
         let blocking = notice != Notice::None;
         show(self.list, !blocking);
         show(self.notice.hwnd, blocking);
-        set_text(self.message_text, message);
+        set_text(self.message_text, &message);
         show(self.notice_button.hwnd, notice == Notice::Off);
         invalidate(self.notice.hwnd);
         let mut status = match total {
@@ -453,7 +450,7 @@ impl HistoryView {
             let tint = themed(if confirming { DANGER } else { SECONDARY_TEXT });
             let font = Font::semibold(11.0 * scale);
             let label = Label { text: title, font, color: tint, prominent: false, scale };
-            paint_label(canvas, state, chrome(), label);
+            paint_label(canvas, state, plain(), label);
         });
     }
 
@@ -519,10 +516,10 @@ impl HistoryView {
         let scale = self.scale.get();
         let selected = drawing.itemState.0 & ODS_SELECTED.0 != 0;
         Canvas::paint(drawing.hDC, drawing.rcItem, |canvas| {
-            canvas.fill(canvas.bounds(), chrome());
+            canvas.fill(canvas.bounds(), solid());
             let Some(item) = item else { return };
             let px = |v: f64| (v * scale).round() as i32;
-            let mut under = chrome();
+            let mut under = solid();
             let inner =
                 RECT { left: px(4.0), top: px(1.0), right: canvas.width - px(4.0), bottom: canvas.height - px(1.0) };
             if selected {

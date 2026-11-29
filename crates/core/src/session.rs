@@ -1,5 +1,5 @@
 //! Remembers open tabs between launches: `session.json` plus one snapshot per tab. The JSON
-//! is the same as earlier versions of Blankr. wrote, so tabs carry over on update.
+//! is the same as earlier versions of blankr. wrote, so tabs carry over on update.
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher};

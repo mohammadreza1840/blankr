@@ -1,7 +1,7 @@
 //! Windows' own slider (so the keyboard and screen readers work with it), drawn to match
-//! the panel.
+//! the panel. It paints solid; on glass its whole layer is blended like the rest.
 
-use blankr_core::theme::{ACCENT, CHROME, Rgba, TEXT, rgb};
+use blankr_core::theme::{ACCENT, BASE, Rgba, TEXT, rgb};
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT};
 use blankr_ui::win::windows::Win32::UI::Controls::{
     CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, NM_CUSTOMDRAW, NMCUSTOMDRAW, TBCD_CHANNEL,
@@ -37,7 +37,7 @@ pub fn draw(lparam: LPARAM, scale: f64) -> Option<LRESULT> {
     if custom.dwDrawStage != CDDS_ITEMPREPAINT {
         return None;
     }
-    let chrome = themed(CHROME);
+    let chrome = themed(BASE);
     let area = custom.rc;
     match custom.dwItemSpec as u32 {
         TBCD_CHANNEL => {

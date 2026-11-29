@@ -23,6 +23,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, w};
 
+use super::glass::{self, Layer};
 use super::wide;
 
 /// A window's message handler. `None` means "do the usual thing".
@@ -132,10 +133,13 @@ pub fn create_window(spec: WindowSpec, handler: Handler) -> HWND {
     }
 }
 
+/// Windows' own controls that can't paint see-through; on glass each gets a layer.
+const OPAQUE_CONTROLS: [&str; 5] = ["EDIT", "RICHEDIT50W", "LISTBOX", "SCROLLBAR", "msctls_trackbar32"];
+
 /// Creates one of Windows' own controls.
 pub fn create_control(class: PCWSTR, text: &str, style: u32, ex_style: WINDOW_EX_STYLE, parent: HWND) -> HWND {
     // SAFETY: a standard child control.
-    unsafe {
+    let control = unsafe {
         CreateWindowExW(
             ex_style,
             class,
@@ -151,7 +155,13 @@ pub fn create_control(class: PCWSTR, text: &str, style: u32, ex_style: WINDOW_EX
             None,
         )
         .expect("a control can be created")
+    };
+    // SAFETY: callers name the class with a string, not a number.
+    let name = unsafe { class.to_string() }.unwrap_or_default();
+    if OPAQUE_CONTROLS.iter().any(|c| c.eq_ignore_ascii_case(&name)) {
+        glass::set_layer(control, Layer::Tinted);
     }
+    control
 }
 
 unsafe extern "system" fn subclass_procedure(
@@ -512,7 +522,7 @@ pub fn alert(owner: Option<HWND>, message: &str, detail: &str) {
     let text = HSTRING::from(format!("{message}\n\n{detail}"));
     // SAFETY: a plain message box.
     unsafe {
-        MessageBoxW(owner, &text, w!("Blankr."), MB_OK | MB_ICONWARNING);
+        MessageBoxW(owner, &text, &HSTRING::from(crate::product().name), MB_OK | MB_ICONWARNING);
     }
 }
 

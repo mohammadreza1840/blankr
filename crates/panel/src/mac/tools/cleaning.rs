@@ -383,13 +383,13 @@ impl Tool for Cleaning {
             // Tests run the whole thing except for taking anyone's keyboard away.
             None
         } else {
-            let permission = || {
-                Note {
-                text: "Cleaning Mode needs the Accessibility permission to switch off the keyboard. Allow \
-                       BlankrPanel, then try again. If it is already listed after an update, remove it and add it again."
-                    .into(),
+            let permission = || Note {
+                text: format!(
+                    "Cleaning Mode needs the Accessibility permission to switch off the keyboard. Allow \
+                     {}, then try again. If it is already listed after an update, remove it and add it again.",
+                    blankr_ui::product().panel_program
+                ),
                 fix: Some(Fix::Accessibility),
-            }
             };
             if !system::accessibility_trusted(true) {
                 return Err(permission());
@@ -412,7 +412,7 @@ impl Tool for Cleaning {
             covers: covers(session.locks_pointer),
             tick: ticking,
             ticks: 0,
-            _awake: Assertion::display("Blankr. Cleaning Mode"),
+            _awake: Assertion::display(&format!("{} Cleaning Mode", blankr_ui::product().name)),
         };
         ACTIVE.with(|a| *a.borrow_mut() = Some(active));
         watchdog(seconds);

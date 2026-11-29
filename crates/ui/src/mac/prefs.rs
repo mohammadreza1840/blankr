@@ -1,4 +1,5 @@
-//! Preferences in the editor's defaults domain, which the helper reads and writes too.
+//! Preferences in the app's defaults domain, which blankr.'s panel reads and writes
+//! along with the editor.
 
 use objc2::AnyThread;
 use objc2::rc::Retained;
@@ -10,11 +11,11 @@ use super::ns;
 pub struct Prefs(Retained<NSUserDefaults>);
 
 impl Prefs {
-    /// The editor's preferences, from either program.
+    /// The app's preferences, from either of its programs.
     pub fn shared() -> Prefs {
-        let editor = super::editor_id();
-        if editor != super::bundle_id()
-            && let Some(suite) = NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&ns(&editor)))
+        let app = super::app_id();
+        if app != super::bundle_id()
+            && let Some(suite) = NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&ns(&app)))
         {
             return Prefs(suite);
         }

@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -13,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, w};
 
 use super::window::{WindowSpec, create_window};
-use super::{after, app_id};
+use super::{after, app_id, test_directory};
 
 const MARK: usize = 0x426C_6E6B;
 
@@ -74,12 +75,15 @@ pub fn observe(message: &str, action: impl Fn(String) + 'static) {
 }
 
 fn find(role: &str) -> Vec<HWND> {
-    let wanted = title(role);
+    titled(&title(role))
+}
+
+fn titled(wanted: &HSTRING) -> Vec<HWND> {
     let own = OWN.with(Cell::get);
     let mut found = Vec::new();
     let mut previous = None;
     // SAFETY: walking the top-level windows of one class.
-    while let Ok(window) = unsafe { FindWindowExW(None, previous, w!("Blankr.Messages"), &wanted) } {
+    while let Ok(window) = unsafe { FindWindowExW(None, previous, w!("Blankr.Messages"), wanted) } {
         if window.0 as isize != own {
             found.push(window);
         }
@@ -91,6 +95,23 @@ fn find(role: &str) -> Vec<HWND> {
 /// Whether the other program is running.
 pub fn running(role: &str) -> bool {
     !find(role).is_empty()
+}
+
+/// Whether the other product's panel is running. A test copy looks for a test copy.
+pub fn companion_running() -> bool {
+    let id = crate::product().companion.id;
+    let test = if test_directory().is_some() { ".test" } else { "" };
+    !titled(&HSTRING::from(format!("{id}{test}.panel"))).is_empty()
+}
+
+/// Waits up to five seconds for something another program is doing.
+pub fn wait_until(done: impl Fn() -> bool) {
+    for _ in 0..50 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Sends a message to the program with that role, if it is running.

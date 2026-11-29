@@ -3,11 +3,16 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
 use blankr_core::VERSION;
+#[cfg(feature = "test-hooks")]
+use blankr_core::theme::Appearance;
+use blankr_core::theme::{Look, glass};
 use blankr_core::tools::{Id, Note, Tool};
 use blankr_store::privacy::{self, TextRules};
 use blankr_store::{Clipboard, Hotkey, Notes, Settings, Tab, now};
-use blankr_ui::mac::{Prefs, after, data_directory, editor_id, mtm, ns, observe, post, rect, symbol, timer};
-use blankr_ui::{PANEL_SUFFIX, keys, messages};
+use blankr_ui::mac::{
+    Prefs, after, bundle_id, data_directory, mtm, ns, observe, post, rect, symbol, timer, use_appearance,
+};
+use blankr_ui::{keys, messages, product, save_look, saved_look};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{Message, sel};
@@ -19,8 +24,10 @@ use objc2_app_kit::{
 use objc2_foundation::{NSBundle, NSPoint, NSProcessInfo, NSSize, NSTimer};
 
 use super::Delegate;
+use super::dismiss;
 use super::history::HistoryView;
 use super::hotkeys::Hotkeys;
+use super::monitor::SystemView;
 use super::notes::NotesView;
 use super::other::OtherView;
 use super::pasteboard::Monitor;
@@ -39,6 +46,7 @@ const SHOW_NOTES_HOTKEY: u32 = 2;
 pub enum Page {
     Notes,
     Clipboard,
+    System,
     Other,
     Settings,
 }
@@ -48,6 +56,7 @@ impl Page {
         match tab {
             Tab::Notes => Page::Notes,
             Tab::Clipboard => Page::Clipboard,
+            Tab::System => Page::System,
             Tab::Other => Page::Other,
         }
     }
@@ -57,6 +66,7 @@ impl Page {
         match self {
             Page::Notes => Some(Tab::Notes),
             Page::Clipboard => Some(Tab::Clipboard),
+            Page::System => Some(Tab::System),
             Page::Other => Some(Tab::Other),
             Page::Settings => None,
         }
@@ -85,6 +95,7 @@ pub struct Ui {
     pub window: PanelWindow,
     pub notes: NotesView,
     pub history: HistoryView,
+    pub system: SystemView,
     pub other: OtherView,
     pub settings: SettingsView,
 }
@@ -97,6 +108,9 @@ pub struct App {
     settings: RefCell<Settings>,
     rules: RefCell<TextRules>,
     status: Retained<NSStatusItem>,
+    look: Cell<Look>,
+    /// Notices other menu bar items being used while the panel is open.
+    watcher: dismiss::Watcher,
     ui: OnceCell<Ui>,
     page: Cell<Page>,
     monitor: Monitor,
@@ -121,7 +135,7 @@ fn requested_tab() -> Option<String> {
 }
 
 fn another_instance() -> bool {
-    let id = ns(&format!("{}{PANEL_SUFFIX}", editor_id()));
+    let id = ns(&bundle_id());
     NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).count() > 1
 }
 
@@ -134,6 +148,12 @@ fn menu_bar_icon() -> Option<Retained<NSImage>> {
     let icon = icon.or_else(|| symbol("list.clipboard", 15.0, unsafe { NSFontWeightRegular }))?;
     icon.setSize(NSSize::new(MENU_BAR_ICON, MENU_BAR_ICON));
     Some(icon)
+}
+
+/// blankr.'s panel is only part of the app; Buddy's is all of it.
+pub fn quit_title() -> String {
+    let product = product();
+    if product.has_editor { format!("Quit {} Menu Bar", product.name) } else { format!("Quit {}", product.name) }
 }
 
 fn report(what: &str, error: &blankr_store::Error) {
@@ -152,8 +172,8 @@ impl App {
             post(messages::SHOW_PANEL, &requested_tab().unwrap_or_default());
             return None;
         }
-        // Started at login after being switched off: tidy up and leave.
-        if prefs.bool(keys::RUN_IN_BACKGROUND) != Some(true) && requested_tab().is_none() {
+        // Started at login after being switched off in the editor: tidy up and leave.
+        if product().has_editor && prefs.bool(keys::RUN_IN_BACKGROUND) != Some(true) && requested_tab().is_none() {
             let _ = system::set_open_at_login(false);
             return None;
         }
@@ -161,28 +181,31 @@ impl App {
         let notes = match Notes::open(&directory) {
             Ok(notes) => notes,
             Err(e) => {
-                report("Blankr. couldn't open your quick notes.", &e);
+                report(&format!("{} couldn't open your quick notes.", product().name), &e);
                 return None;
             }
         };
         let history = match Clipboard::open(&directory) {
             Ok(history) => history,
             Err(e) => {
-                report("Blankr. couldn't open the clipboard history.", &e);
+                report(&format!("{} couldn't open the clipboard history.", product().name), &e);
                 return None;
             }
         };
-        let settings = notes.settings().unwrap_or_default();
+        let settings =
+            notes.saved_settings().ok().flatten().unwrap_or_else(|| Settings::first(product().shifted_shortcuts));
         let page = Page::of(settings.tab);
         let status = NSStatusBar::systemStatusBar().statusItemWithLength(objc2_app_kit::NSSquareStatusItemLength);
         Some(App {
             delegate: delegate.retain(),
-            prefs,
             notes,
             history: RefCell::new(history),
             rules: RefCell::new(TextRules::new(&settings)),
             settings: RefCell::new(settings),
             status,
+            watcher: dismiss::Watcher::default(),
+            look: Cell::new(saved_look(&prefs)),
+            prefs,
             ui: OnceCell::new(),
             page: Cell::new(page),
             monitor: Monitor::new(),
@@ -198,7 +221,16 @@ impl App {
     }
 
     pub fn start(&self) {
+        use_appearance(self.look.get().appearance);
         self.prefs.set_string(keys::PANEL_VERSION, VERSION);
+        observe(messages::LOOK_FROM_EDITOR, |message| {
+            super::with(|app| {
+                if let Some(look) = Look::parse(&message) {
+                    app.show_look(look);
+                    app.refresh_settings();
+                }
+            });
+        });
         self.install_status_item();
         menu_bar_edit_commands();
         self.register_hotkeys();
@@ -222,10 +254,39 @@ impl App {
             super::with(|app| app.refresh_glass());
         });
         #[cfg(feature = "test-hooks")]
-        observe("testAppearance", |value| blankr_ui::mac::force_appearance(value == "dark"));
+        observe("testAppearance", |value| blankr_ui::mac::pretend_system_appearance(value == "dark"));
         #[cfg(feature = "test-hooks")]
         observe("testGlass", |value| {
-            super::with(|app| app.choose_transparency(value.parse().unwrap_or(0)));
+            super::with(|app| {
+                app.change_look(|l| l.transparency = value.parse().unwrap_or(0));
+                app.refresh_settings();
+            });
+        });
+        #[cfg(feature = "test-hooks")]
+        observe("testTheme", |value| {
+            super::with(|app| {
+                app.change_look(|l| l.appearance = Appearance::from_key(&value));
+                app.refresh_settings();
+            });
+        });
+        // "x,y" in screen coordinates, as if another program had been clicked there.
+        #[cfg(feature = "test-hooks")]
+        observe("testClick", |at| {
+            let mut parts = at.split(',').filter_map(|p| p.parse::<f64>().ok());
+            if let (Some(x), Some(y)) = (parts.next(), parts.next()) {
+                super::with(|app| app.clicked_elsewhere(NSPoint::new(x, y)));
+            }
+        });
+        #[cfg(feature = "test-hooks")]
+        observe("testSnapshot", |path| {
+            super::with(|app| {
+                let Some(ui) = app.ui.get() else { return };
+                if path.ends_with("-page.png") {
+                    blankr_ui::mac::snapshot(ui.system.page(), &path);
+                } else if let Some(view) = ui.window.window().contentView() {
+                    blankr_ui::mac::snapshot(&view, &path);
+                }
+            });
         });
         #[cfg(feature = "test-hooks")]
         observe("testKey", |key| {
@@ -244,10 +305,10 @@ impl App {
     fn housekeeping(&self) {
         let settings = self.settings();
         if let Err(e) = self.history.borrow().trim(&settings, now()) {
-            eprintln!("Blankr: trimming history failed: {e}");
+            eprintln!("trimming history failed: {e}");
         }
         if let Err(e) = self.notes.back_up_if_due() {
-            eprintln!("Blankr: backing up notes failed: {e}");
+            eprintln!("backing up notes failed: {e}");
         }
         self.refresh_history();
     }
@@ -267,7 +328,7 @@ impl App {
         if self.settings().clear_on_quit
             && let Err(e) = self.history.borrow().clear(false)
         {
-            eprintln!("Blankr: clearing history failed: {e}");
+            eprintln!("clearing history failed: {e}");
         }
     }
 
@@ -304,7 +365,7 @@ impl App {
             return;
         }
         if let Err(e) = self.notes.save_settings(&after_change) {
-            eprintln!("Blankr: saving settings failed: {e}");
+            eprintln!("saving settings failed: {e}");
         }
         *self.rules.borrow_mut() = TextRules::new(&after_change);
         *self.settings.borrow_mut() = after_change.clone();
@@ -323,21 +384,29 @@ impl App {
         self.refresh_history();
     }
 
-    /// How see-through both programs' windows are, from 0 (solid) to 100.
-    pub fn transparency(&self) -> u8 {
-        self.prefs.number(keys::GLASS_TRANSPARENCY).unwrap_or(0.0).clamp(0.0, 100.0) as u8
+    // Appearance
+
+    pub fn look(&self) -> Look {
+        self.look.get()
     }
 
-    /// Saves the choice and shows it at once, here and in the editor.
-    pub fn choose_transparency(&self, percent: u8) {
-        self.prefs.set_number(keys::GLASS_TRANSPARENCY, f64::from(percent.min(100)));
-        self.apply_transparency();
-        post(messages::APPEARANCE_CHANGED, &percent.min(100).to_string());
+    /// Saves a choice about appearance and shows it at once, here and in the editor.
+    pub fn change_look(&self, change: impl FnOnce(&mut Look)) {
+        let mut look = self.look.get();
+        change(&mut look);
+        look.transparency = look.transparency.min(glass::MAXIMUM);
+        save_look(&self.prefs, look);
+        self.show_look(look);
+        if product().has_editor {
+            post(messages::LOOK_FROM_PANEL, &look.message());
+        }
     }
 
-    fn apply_transparency(&self) {
+    fn show_look(&self, look: Look) {
+        self.look.set(look);
+        use_appearance(look.appearance);
         if let Some(ui) = self.ui.get() {
-            ui.window.set_transparency(self.transparency());
+            ui.window.set_transparency(look.transparency);
         }
     }
 
@@ -428,7 +497,7 @@ impl App {
         match added {
             Ok(Some(_)) => self.show_new_copy(),
             Ok(None) => {}
-            Err(e) => eprintln!("Blankr: recording a copy failed: {e}"),
+            Err(e) => eprintln!("recording a copy failed: {e}"),
         }
     }
 
@@ -489,7 +558,7 @@ impl App {
 
     pub fn delete_item(&self, id: i64) {
         if let Err(e) = self.history.borrow().delete(id) {
-            eprintln!("Blankr: deleting failed: {e}");
+            eprintln!("deleting failed: {e}");
         }
         self.refresh_history();
     }
@@ -504,7 +573,7 @@ impl App {
 
     pub fn clear_history(&self, everything: bool) {
         if let Err(e) = self.history.borrow().clear(everything) {
-            eprintln!("Blankr: clearing history failed: {e}");
+            eprintln!("clearing history failed: {e}");
         }
         self.refresh_history();
     }
@@ -548,6 +617,14 @@ impl App {
             && let Some(ui) = self.ui.get()
         {
             ui.other.rebuild(self);
+        }
+    }
+
+    // System monitor
+
+    pub fn read_system(&self) {
+        if let Some(ui) = self.ui.get() {
+            ui.system.read_if_running();
         }
     }
 
@@ -660,14 +737,15 @@ impl App {
         let paused = settings.clipboard_enabled && settings.paused;
         button.setImage(menu_bar_icon().as_deref());
         button.setAppearsDisabled(paused);
+        let name = product().name;
         let help = match (self.tool_on(Id::KeepAwake), paused) {
-            (true, true) => "Blankr. \u{2014} Keep Awake on, clipboard recording paused",
-            (true, false) => "Blankr. \u{2014} Keep Awake is on",
-            (false, true) => "Blankr. \u{2014} clipboard recording paused",
-            (false, false) => "Blankr. quick notes, clipboard and utilities",
+            (true, true) => format!("{name} \u{2014} Keep Awake on, clipboard recording paused"),
+            (true, false) => format!("{name} \u{2014} Keep Awake is on"),
+            (false, true) => format!("{name} \u{2014} clipboard recording paused"),
+            (false, false) => format!("{name} quick notes, clipboard and utilities"),
         };
-        button.setToolTip(Some(&ns(help)));
-        button.setAccessibilityLabel(Some(&ns("Blankr.")));
+        button.setToolTip(Some(&ns(&help)));
+        button.setAccessibilityLabel(Some(&ns(name)));
     }
 
     pub fn status_clicked(&self) {
@@ -698,7 +776,9 @@ impl App {
                 item
             }
         };
-        item("Open Blankr.", sel!(blankrOpenEditor:));
+        if product().has_editor {
+            item(&format!("Open {}", product().name), sel!(blankrOpenEditor:));
+        }
         item("New Quick Note", sel!(blankrNewNote:));
         if settings.clipboard_enabled {
             let pause = item("Pause Clipboard Recording", sel!(blankrTogglePause:));
@@ -715,7 +795,7 @@ impl App {
         menu.addItem(&NSMenuItem::separatorItem(mtm()));
         item("Settings\u{2026}", sel!(blankrShowSettings:));
         menu.addItem(&NSMenuItem::separatorItem(mtm()));
-        let quit = item("Quit Blankr. Menu Bar", sel!(terminate:));
+        let quit = item(&quit_title(), sel!(terminate:));
         // SAFETY: the application handles terminate:.
         unsafe { quit.setTarget(Some(&NSApplication::sharedApplication(mtm()))) };
         let below = NSPoint::new(0.0, button.bounds().size.height + 6.0);
@@ -726,15 +806,14 @@ impl App {
         if let Some(ui) = self.ui.get() {
             return ui;
         }
-        let ui = self.ui.get_or_init(|| {
+        self.ui.get_or_init(|| {
             let (notes, history) = (NotesView::new(), HistoryView::new());
-            let (other, settings) = (OtherView::new(), SettingsView::new());
-            let pages: [&NSView; 4] = [&notes.view, &history.view, &other.view, &settings.view];
+            let (system, other, settings) = (SystemView::new(), OtherView::new(), SettingsView::new());
+            let pages: [&NSView; 5] = [&notes.view, &history.view, &system.view, &other.view, &settings.view];
             let window = PanelWindow::new(&self.delegate, pages);
-            Ui { window, notes, history, other, settings }
-        });
-        self.apply_transparency();
-        ui
+            window.set_transparency(self.look.get().transparency);
+            Ui { window, notes, history, system, other, settings }
+        })
     }
 
     /// Where the status item is on screen.
@@ -746,6 +825,7 @@ impl App {
         let page = match tab {
             "notes" => Page::Notes,
             "clipboard" => Page::Clipboard,
+            "system" => Page::System,
             "other" => Page::Other,
             "settings" => Page::Settings,
             _ => self.page.get(),
@@ -762,11 +842,24 @@ impl App {
             ui.window.place_below(anchor);
         }
         ui.window.show();
+        self.watcher.start(|at| {
+            super::with(|app| app.clicked_elsewhere(at));
+        });
         self.load_page(page, !was_visible);
+    }
+
+    /// A click in another program. Only one on another menu bar item closes the panel.
+    fn clicked_elsewhere(&self, at: NSPoint) {
+        if dismiss::in_menu_bar(at) && !dismiss::within(at, self.status_frame()) {
+            self.hide();
+        }
     }
 
     fn switch_to(&self, page: Page) {
         let previous = self.page.replace(page);
+        if page != Page::System {
+            self.ui().system.stop();
+        }
         if previous != page {
             self.stop_recording();
             if previous == Page::Notes {
@@ -791,19 +884,10 @@ impl App {
                 ui.history.refresh(self);
                 ui.history.focus();
             }
+            Page::System => ui.system.start(),
             Page::Other => ui.other.rebuild(self),
             Page::Settings => ui.settings.rebuild(self),
         }
-    }
-
-    pub fn tab_chosen(&self) {
-        let page = match self.ui().window.selected_tab() {
-            1 => Page::Clipboard,
-            2 => Page::Other,
-            _ => Page::Notes,
-        };
-        self.switch_to(page);
-        self.load_page(page, false);
     }
 
     pub fn show_settings(&self) {
@@ -829,6 +913,9 @@ impl App {
             return;
         }
         self.stop_recording();
+        self.watcher.stop();
+        // Nothing is read while nobody can see it.
+        ui.system.stop();
         ui.notes.flush(&self.notes);
         ui.window.hide();
         // A day's backup, taken while nobody is typing.
@@ -956,7 +1043,7 @@ impl App {
                             self.choose(id, Choice::Standard);
                         }
                     }
-                    Page::Other | Page::Settings => {}
+                    Page::System | Page::Other | Page::Settings => {}
                 }
                 return true;
             }

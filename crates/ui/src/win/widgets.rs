@@ -1,13 +1,13 @@
-//! Custom-drawn surfaces and buttons.
+//! Custom-drawn surfaces, buttons and labels.
 //!
-//! Buttons are real Windows buttons that draw themselves, so the keyboard, screen readers
-//! and automation tools still see them by name.
+//! Buttons and labels are real Windows controls that draw themselves, so the keyboard,
+//! screen readers and automation tools still see them by name.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use blankr_core::theme::Rgba;
+use blankr_core::theme::{Rgba, TEXT, alpha};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, EndPaint, HBRUSH, HDC, PAINTSTRUCT, SetBkColor, SetTextColor,
@@ -21,9 +21,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, Tr
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PWSTR, w};
 
-use super::draw::Canvas;
+use super::draw::{Align, Canvas, Font};
+use super::glass::{clear_behind_layers, ink, window_fill};
 use super::wide;
-use super::window::{self, WindowSpec, colorref, create_control, create_window, subclass};
+use super::window::{self, WindowSpec, colorref, create_control, create_window, subclass, themed};
 
 /// Draws a surface or a button.
 pub type Paint = Rc<dyn Fn(&Canvas, ButtonState)>;
@@ -60,6 +61,7 @@ thread_local! {
     static COLORS: RefCell<HashMap<isize, (Rgba, Rgba)>> = RefCell::new(HashMap::new());
     static BRUSHES: RefCell<HashMap<u32, isize>> = RefCell::new(HashMap::new());
     static TOOLTIPS: RefCell<HashMap<isize, HWND>> = RefCell::new(HashMap::new());
+    static FONTS: RefCell<HashMap<isize, Font>> = RefCell::new(HashMap::new());
 }
 
 fn key(hwnd: HWND) -> isize {
@@ -76,7 +78,8 @@ fn brush(color: Rgba) -> HBRUSH {
     })
 }
 
-/// Text and background colors for a text field or list.
+/// Text and background colors for a text field or list; for a [`label`], the text's
+/// color and a wash laid over the window's background.
 pub fn set_colors(control: HWND, text: Rgba, background: Rgba) {
     COLORS.with(|c| c.borrow_mut().insert(key(control), (text, background)));
     window::invalidate(control);
@@ -196,18 +199,71 @@ pub fn surface_message(
     match message {
         WM_ERASEBKGND => Some(LRESULT(1)),
         WM_PAINT => {
-            let mut painting = PAINTSTRUCT::default();
-            let (width, height) = window::client_size(hwnd);
-            // SAFETY: paired begin and end.
-            unsafe {
-                let dc = BeginPaint(hwnd, &mut painting);
-                Canvas::paint(dc, RECT { left: 0, top: 0, right: width, bottom: height }, |canvas| paint(canvas));
-                let _ = EndPaint(hwnd, &painting);
-            }
+            paint_window(hwnd, paint);
+            clear_behind_layers(hwnd);
             Some(LRESULT(0))
         }
         _ => child_message(hwnd, message, wparam, lparam),
     }
+}
+
+/// Answers WM_PAINT by drawing the whole client area.
+fn paint_window(hwnd: HWND, paint: &dyn Fn(&Canvas)) {
+    let mut painting = PAINTSTRUCT::default();
+    let (width, height) = window::client_size(hwnd);
+    // SAFETY: paired begin and end.
+    unsafe {
+        let dc = BeginPaint(hwnd, &mut painting);
+        Canvas::paint(dc, RECT { left: 0, top: 0, right: width, bottom: height }, |canvas| paint(canvas));
+        let _ = EndPaint(hwnd, &painting);
+    }
+}
+
+/// Plain text that wraps to its width and can sit on glass: one of Windows' labels,
+/// painted here. [`set_colors`] gives its color and any wash under it.
+pub fn label(parent: HWND, text: &str, font: Font, align: Align) -> HWND {
+    // SS_NOPREFIX: "&" is just a character.
+    let style = 0x0080 | WS_VISIBLE.0 | WS_CLIPSIBLINGS.0;
+    let control = create_control(w!("STATIC"), text, style, WINDOW_EX_STYLE::default(), parent);
+    FONTS.with(|f| f.borrow_mut().insert(key(control), font));
+    subclass(
+        control,
+        Box::new(move |hwnd, message, wparam, lparam| match message {
+            WM_ERASEBKGND => Some(LRESULT(1)),
+            WM_PAINT => {
+                let colors = COLORS.with(|c| c.borrow().get(&key(hwnd)).copied());
+                let (color, wash) = colors.unwrap_or_else(|| (themed(TEXT), alpha(0, 0.0)));
+                let text = window::window_text(hwnd);
+                let font = FONTS.with(|f| f.borrow().get(&key(hwnd)).copied()).unwrap_or(font);
+                paint_window(hwnd, &|canvas| {
+                    canvas.fill(canvas.bounds(), window_fill());
+                    canvas.fill(canvas.bounds(), wash);
+                    canvas.paragraph(&text, canvas.bounds(), &font, ink(color), align);
+                });
+                Some(LRESULT(0))
+            }
+            WM_SETTEXT => {
+                // The usual handling would draw the text itself, solid.
+                // SAFETY: storing the window's text as every window does.
+                let result = unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+                window::invalidate(hwnd);
+                Some(result)
+            }
+            WM_NCDESTROY => {
+                COLORS.with(|c| c.borrow_mut().remove(&key(hwnd)));
+                FONTS.with(|f| f.borrow_mut().remove(&key(hwnd)));
+                None
+            }
+            _ => None,
+        }),
+    );
+    control
+}
+
+/// Changes the type of a [`label`], as when the display's scaling changes.
+pub fn set_label_font(label: HWND, font: Font) {
+    FONTS.with(|f| f.borrow_mut().insert(key(label), font));
+    window::invalidate(label);
 }
 
 #[derive(Debug, Clone, Copy)]

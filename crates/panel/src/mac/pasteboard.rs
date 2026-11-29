@@ -7,7 +7,7 @@ use std::cell::Cell;
 
 use blankr_store::privacy::{self, Skip};
 use blankr_store::{Clip, Kind, Settings, clipboard::MAX_ITEM_BYTES};
-use blankr_ui::mac::{editor_id, ns, rect};
+use blankr_ui::mac::{app_id, ns, rect};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, msg_send, sel};
@@ -41,9 +41,9 @@ fn pasteboard() -> Retained<NSPasteboard> {
     NSPasteboard::generalPasteboard()
 }
 
-/// Marks what Blankr. itself puts on the clipboard, so it is not recorded again.
+/// Marks what blankr. itself puts on the clipboard, so it is not recorded again.
 fn own_marker() -> String {
-    format!("{}.from-history", editor_id())
+    format!("{}.from-history", app_id())
 }
 
 pub struct Monitor {
@@ -230,7 +230,7 @@ impl Monitor {
             items.into_iter().map(ProtocolObject::from_retained).collect();
         self.board.clearContents();
         if !self.board.writeObjects(&NSArray::from_retained_slice(&writers)) {
-            eprintln!("Blankr: the clipboard did not accept the copy");
+            eprintln!("the clipboard did not accept the copy");
         }
         self.skip_current();
     }

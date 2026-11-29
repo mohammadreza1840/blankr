@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::process::Command;
 
+use blankr_ui::product;
 use blankr_ui::win::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use blankr_ui::win::windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use blankr_ui::win::windows::Win32::Storage::FileSystem::{
@@ -96,14 +97,16 @@ pub enum LoginState {
     NeedsApproval,
 }
 
-fn entry_name() -> PCWSTR {
+/// The program's name in the list of what starts at sign-in; each product has its own.
+fn entry_name() -> HSTRING {
+    let folder = product().folder;
     // A test copy never touches the installed program's entry.
-    if test_directory().is_some() { w!("Blankr (test)") } else { w!("Blankr") }
+    if test_directory().is_some() { HSTRING::from(format!("{folder} (test)")) } else { HSTRING::from(folder) }
 }
 
 fn has_value(key: PCWSTR) -> bool {
     // SAFETY: only asking whether the value exists.
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, entry_name(), RRF_RT_REG_SZ, None, None, None).is_ok() }
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, &entry_name(), RRF_RT_REG_SZ, None, None, None).is_ok() }
 }
 
 fn switched_off_by_user() -> bool {
@@ -114,7 +117,7 @@ fn switched_off_by_user() -> bool {
         RegGetValueW(
             HKEY_CURRENT_USER,
             APPROVED,
-            entry_name(),
+            &entry_name(),
             RRF_RT_REG_BINARY,
             None,
             Some(data.as_mut_ptr().cast()),
@@ -140,7 +143,7 @@ pub fn set_open_at_login(open: bool) -> Result<(), String> {
     if !open {
         if has_value(RUN) {
             // SAFETY: removing this program's own entry.
-            let removed = unsafe { RegDeleteKeyValueW(CURRENT_USER, RUN, entry_name()) };
+            let removed = unsafe { RegDeleteKeyValueW(CURRENT_USER, RUN, &entry_name()) };
             return removed.ok().map_err(|e| e.message());
         }
         return Ok(());
@@ -152,7 +155,7 @@ pub fn set_open_at_login(open: bool) -> Result<(), String> {
         RegSetKeyValueW(
             CURRENT_USER,
             RUN,
-            entry_name(),
+            &entry_name(),
             REG_SZ.0,
             Some(command.as_ptr().cast()),
             (command.len() * 2) as u32,
@@ -303,11 +306,11 @@ pub fn paste() {
 
 /// The editor is installed beside this helper.
 pub fn open_editor() {
-    let editor = std::env::current_exe().ok().map(|p| p.with_file_name("Blankr.exe")).filter(|p| p.is_file());
+    let editor = std::env::current_exe().ok().map(|p| p.with_file_name("blankr.exe")).filter(|p| p.is_file());
     match editor {
         Some(path) => {
             if let Err(error) = Command::new(path).spawn() {
-                eprintln!("Blankr: opening the editor failed: {error}");
+                eprintln!("{}: opening the editor failed: {error}", product().name);
                 beep();
             }
         }

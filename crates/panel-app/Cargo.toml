@@ -1,0 +1,22 @@
+[package]
+name = "blankr-menu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "blankr-panel"
+path = "src/main.rs"
+
+[features]
+# Lets automated tests use a private clipboard and open the panel without taking focus.
+# Never enabled in releases.
+test-hooks = ["blankr-panel/test-hooks"]
+
+[dependencies]
+blankr-panel.workspace = true
+
+# The icon and version details; the condition is about the computer doing the building.
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true

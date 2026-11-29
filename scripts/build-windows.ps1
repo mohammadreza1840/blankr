@@ -1,7 +1,7 @@
 # Builds the Windows downloads into dist\:
-#   Blankr-<version>-Windows-Setup.exe    the installer (both programs in one download)
-#   Blankr-<version>-Windows-portable.zip the same two programs, no installation
-# plus a copy of the installer under the fixed name Blankr-Windows-Setup.exe.
+#   blankr-<version>-Windows-Setup.exe    the installer (both programs in one download)
+#   blankr-<version>-Windows-portable.zip the same two programs, no installation
+# plus a copy of the installer under the fixed name blankr-Windows-Setup.exe.
 #
 # Needs Rust, the Visual Studio C++ build tools and NSIS (https://nsis.sourceforge.io).
 $ErrorActionPreference = "Stop"
@@ -21,20 +21,20 @@ if ($LASTEXITCODE) { throw "The build failed." }
 $binaries = Join-Path $root "target\$target\release"
 if ($env:CARGO_TARGET_DIR) { $binaries = Join-Path $env:CARGO_TARGET_DIR "$target\release" }
 $dist = Join-Path $root "dist"
-$portable = Join-Path $dist "portable\Blankr"
+$portable = Join-Path $dist "portable\blankr"
 Remove-Item (Join-Path $dist "portable") -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $portable | Out-Null
-Copy-Item (Join-Path $binaries "blankr.exe") (Join-Path $portable "Blankr.exe")
-Copy-Item (Join-Path $binaries "blankr-panel.exe") (Join-Path $portable "BlankrPanel.exe")
+Copy-Item (Join-Path $binaries "blankr.exe") (Join-Path $portable "blankr.exe")
+Copy-Item (Join-Path $binaries "blankr-panel.exe") (Join-Path $portable "blankrPanel.exe")
 Copy-Item THIRD_PARTY_NOTICES.md $portable
-$zip = Join-Path $dist "Blankr-$version-Windows-portable.zip"
+$zip = Join-Path $dist "blankr-$version-Windows-portable.zip"
 Compress-Archive -Path $portable -DestinationPath $zip -Force
 Remove-Item (Join-Path $dist "portable") -Recurse -Force
 
-$setup = Join-Path $dist "Blankr-$version-Windows-Setup.exe"
+$setup = Join-Path $dist "blankr-$version-Windows-Setup.exe"
 & $makensis /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" "/DBINARIES=$binaries" "/DOUTPUT=$setup" `
     (Join-Path $root "packaging\windows\installer.nsi")
 if ($LASTEXITCODE) { throw "The installer could not be made." }
-Copy-Item $setup (Join-Path $dist "Blankr-Windows-Setup.exe")
+Copy-Item $setup (Join-Path $dist "blankr-Windows-Setup.exe")
 
 Get-ChildItem $dist -File | Select-Object Name, @{ n = "MB"; e = { [math]::Round($_.Length / 1MB, 2) } }

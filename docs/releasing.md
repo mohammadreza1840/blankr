@@ -13,9 +13,9 @@ The **Release** workflow checks, tests and builds both platforms, then publishes
 
 | File | Use |
 |---|---|
-| `Blankr-macOS.dmg`, `Blankr-<version>-macOS.dmg` | macOS download |
-| `Blankr-Windows-Setup.exe`, `Blankr-<version>-Windows-Setup.exe` | Windows installer |
-| `Blankr-<version>-Windows-portable.zip` | Windows without installing |
+| `blankr-macOS.dmg`, `blankr-<version>-macOS.dmg` | macOS download |
+| `blankr-Windows-Setup.exe`, `blankr-<version>-Windows-Setup.exe` | Windows installer |
+| `blankr-<version>-Windows-portable.zip` | Windows without installing |
 | `SHA256SUMS.txt` | Checksums |
 
 ## The website
@@ -23,11 +23,15 @@ The **Release** workflow checks, tests and builds both platforms, then publishes
 Link to the fixed names, which always point at the newest release:
 
 ```
-https://github.com/sabiqsabry/blankr/releases/latest/download/Blankr-macOS.dmg
-https://github.com/sabiqsabry/blankr/releases/latest/download/Blankr-Windows-Setup.exe
+https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-macOS.dmg
+https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-Windows-Setup.exe
 ```
 
-A new release then needs no website change.
+A new release then needs no website change. Links with the older spelling (`Blankr-macOS.dmg`) still resolve.
+
+## After releasing
+
+If the panel changed, make sure buddi has the same code (`scripts/update-shared.sh` in its repository) and release it when ready. The two have separate version numbers.
 
 ## Signing
 

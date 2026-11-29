@@ -35,7 +35,7 @@ impl Prefs {
             .and_then(|()| std::fs::write(&partial, serde_json::to_vec_pretty(&all)?))
             .and_then(|()| std::fs::rename(&partial, &self.path));
         if let Err(error) = saved {
-            eprintln!("Blankr: saving preferences failed: {error}");
+            eprintln!("{}: saving preferences failed: {error}", crate::product().name);
         }
     }
 

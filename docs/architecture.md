@@ -1,21 +1,27 @@
 # How the code is organised
 
-Two small programs share three libraries. Each system's own interface toolkit draws the windows, so there is no bundled browser and no UI framework.
+Two small programs share their libraries. Each system's own interface toolkit draws the windows, so there is no bundled browser and no UI framework.
 
 ```
 crates/
-  core     Rules with no platform code: tabs and sessions, saving, file naming,
-           file types, syntax highlighting, Markdown, zoom, colours, utility logic
-  store    The panel's data: notes, clipboard history, settings, privacy rules (SQLite)
-  ui       Small helpers over AppKit (macOS) and Win32 (Windows)
-  editor   The app itself                        src/mac, src/win
-  panel    Menu bar / system tray helper         src/mac, src/win
+  core       Rules with no platform code: tabs and sessions, saving, file naming,
+             file types, syntax highlighting, Markdown, zoom, colours, utility logic
+  store      The panel's data: notes, clipboard history, settings, privacy rules (SQLite)
+  ui         Small helpers over AppKit (macOS) and Win32 (Windows); which product is running
+  monitor    The System Monitor: reading the computer, history, and the page's layout
+  editor     The text editor                      src/mac, src/win
+  panel      The menu bar / tray panel, a library src/mac, src/win
+  panel-app  blankr.'s own panel program: a few lines that run the library
 ```
 
 | Program | macOS | Windows |
 |---|---|---|
-| Editor | `Blankr.app` | `Blankr.exe` |
-| Panel | `BlankrPanel.app`, inside `Blankr.app/Contents/Library/LoginItems` | `BlankrPanel.exe`, beside the editor |
+| Editor | `blankr.app` | `blankr.exe` |
+| Panel | `blankr. panel.app`, inside `blankr.app/Contents/Library/LoginItems` | `blankrPanel.exe`, beside the editor |
+
+## Two products
+
+The [buddi](https://github.com/sabiqsabry/buddi) repository builds `crates/panel` at a pinned commit and ships it as an app of its own. `ui/src/product.rs` is the whole difference: name, app id, data folder, default shortcuts and whether there is an editor. Shared code asks `product()` rather than naming one. See [CLAUDE.md](../CLAUDE.md) for how changes reach both.
 
 ## Why two programs
 
@@ -32,13 +38,17 @@ The panel runs all the time, so it holds only what it needs. It uses little memo
 | Keep Awake | Power assertions | Power requests |
 | Cleaning Mode | Event tap | Low-level keyboard and mouse hooks |
 
-Behaviour lives in `core` and `store` where it can be tested; the platform folders translate it into native controls. The two panel folders have the same file names, so a change to one shows where the other needs it.
+Behaviour lives in `core` and `store` where it can be tested; the platform folders translate it into native controls. The two panel folders have matching file names, so a change to one shows where the other needs it.
 
 ## Appearance
 
-Both programs follow the system's light or dark setting; neither stores a theme. The one choice, glass transparency, is a shared preference that the panel writes and then announces to the editor. How dense each tint is at each setting lives in `core/src/theme.rs`.
+Two settings, shared by editor and panel and announced from whichever changes them: the theme (System, Light or Dark) and how much shows through. `core/src/theme.rs` holds both, with the one tint strength used over the whole window.
 
-The system draws the blur itself (`ui/src/mac/glass.rs`, `ui/src/win/glass.rs`), so glass costs these programs nothing while nothing moves, and a solid window has no glass at all. On Windows it covers only the areas the programs draw themselves: ordinary Win32 text controls cannot draw over it.
+The system draws the blur itself (`ui/src/mac/glass.rs`, `ui/src/win/glass.rs`), so glass costs these programs nothing while nothing moves, and a solid window has no glass at all. Everything above the material is drawn without a fill of its own, so the glass looks the same everywhere.
+
+## System Monitor
+
+`monitor` reads the computer only when the panel asks, which it does every two seconds while the tab is on screen and never otherwise. Slow-changing values are read less often. The library also decides where every gauge, chart and line of text goes (`scene.rs`); each platform only paints those shapes, so both show the same page.
 
 ## Adding a utility to the "Other" tab
 

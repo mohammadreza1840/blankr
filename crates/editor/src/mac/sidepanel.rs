@@ -11,10 +11,10 @@ use objc2::rc::Retained;
 use objc2::sel;
 use objc2_app_kit::{
     NSButton, NSColor, NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSFontWeightRegular,
-    NSFontWeightSemibold, NSPopover, NSPopoverBehavior, NSScrollView, NSTextAlignment, NSTextField, NSView,
+    NSFontWeightSemibold, NSMenu, NSPopover, NSPopoverBehavior, NSScrollView, NSTextAlignment, NSTextField, NSView,
     NSViewController,
 };
-use objc2_foundation::{NSRectEdge, NSSize};
+use objc2_foundation::{NSPoint, NSRectEdge, NSSize};
 
 use super::formatting::State;
 
@@ -40,6 +40,7 @@ pub enum Tool {
     ResetReading,
     Wrap,
     Panel,
+    Appearance,
 }
 
 /// Everything the strip's appearance depends on.
@@ -190,13 +191,14 @@ impl SidePanel {
         }
         *self.tools.borrow_mut() = tools;
 
-        let footer: Vec<(Tool, Retained<IconButton>)> = [Panel].into_iter().map(|t| (t, button(t, scale))).collect();
+        let footer: Vec<(Tool, Retained<IconButton>)> =
+            [Panel, Appearance].into_iter().map(|t| (t, button(t, scale))).collect();
         for (_, b) in &footer {
             self.content.addSubview(b);
         }
         *self.footer.borrow_mut() = footer;
         let style = Style { tint: NSColor::quaternaryLabelColor(), ..Style::tool(scale) };
-        let info = IconButton::new(style, "About Blankr.", || {
+        let info = IconButton::new(style, "About blankr.", || {
             super::with(|app| app.toggle_info());
         });
         // SAFETY: AppKit's weight constant.
@@ -241,6 +243,7 @@ impl SidePanel {
                 ZoomOut => ("minus.magnifyingglass", false, "Zoom out (\u{2318}-)"),
                 Wrap => ("arrow.turn.down.left", model.wraps, "Wrap long lines"),
                 Panel => ("list.clipboard", false, "Quick Notes & Clipboard"),
+                Appearance => ("circle.lefthalf.filled", false, "Appearance: System, Light or Dark"),
                 ResetReading => ("", false, ""),
             }
         };
@@ -319,7 +322,7 @@ impl SidePanel {
             };
             y += height + spacing;
         }
-        // Panel, 10, theme, 4 + 10, info, 12.
+        // Panel, 10, appearance, 4 + 10, info, 12.
         let footer_height = side * 3.0 + spacing * 2.0 + 4.0 * scale + 12.0 * scale;
         let height = size.height.max(y + footer_height);
         let mut y = height - footer_height;
@@ -331,6 +334,22 @@ impl SidePanel {
             info.setFrame(rect(centered(side), y, side, side));
         }
         self.content.setFrame(rect(0.0, 0.0, size.width, height));
+    }
+
+    /// The theme choices, beside their button.
+    pub fn show_appearance_menu(&self) {
+        let footer = self.footer.borrow();
+        let Some((_, button)) = footer.iter().find(|(tool, _)| *tool == Tool::Appearance) else { return };
+        let button = button.clone();
+        // Showing a menu runs the event loop, so nothing stays borrowed.
+        drop(footer);
+        let menu = NSMenu::new(mtm());
+        super::menu::appearance_items(&menu);
+        let beside = NSPoint::new(-6.0, button.bounds().size.height);
+        // After the click that asked for it has finished.
+        blankr_ui::mac::after(0.0, move || {
+            menu.popUpMenuPositioningItem_atLocation_inView(None, beside, Some(&button));
+        });
     }
 
     pub fn toggle_info(&self) {
@@ -346,7 +365,7 @@ impl SidePanel {
         // SAFETY: AppKit's weight constants.
         let (regular, semibold) = unsafe { (NSFontWeightRegular, NSFontWeightSemibold) };
         let lines: [(&str, f64, bool, Retained<NSColor>); 4] = [
-            ("Blankr.", 13.0, true, NSColor::labelColor()),
+            ("blankr.", 13.0, true, NSColor::labelColor()),
             ("Sabiq Sabry", 11.0, false, NSColor::secondaryLabelColor()),
             ("novusian", 11.0, false, NSColor::secondaryLabelColor()),
             ("\u{00A9} 2026 novusian. All rights reserved.", 10.0, false, NSColor::tertiaryLabelColor()),

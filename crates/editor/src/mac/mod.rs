@@ -19,6 +19,7 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use app::App;
+use blankr_core::theme::{Appearance, Look};
 use blankr_ui::messages;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -136,6 +137,11 @@ define_class!(
     unsafe impl NSMenuItemValidation for Delegate {
         #[unsafe(method(validateMenuItem:))]
         fn validate(&self, item: &NSMenuItem) -> bool {
+            if item.action() == Some(sel!(blankrAppearance:)) {
+                let current = with(App::appearance);
+                let own = usize::try_from(item.tag()).ok().and_then(|i| Appearance::ALL.get(i).copied());
+                item.setState(if own == current { NSControlStateValueOn } else { NSControlStateValueOff });
+            }
             if item.action() == Some(sel!(blankrToggleBackground:)) {
                 let on = with(App::runs_in_background) == Some(true);
                 item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
@@ -181,6 +187,14 @@ define_class!(
             with(App::toggle_copy_line_breaks);
         }
 
+        #[unsafe(method(blankrAppearance:))]
+        fn choose_appearance(&self, sender: &NSMenuItem) {
+            let chosen = usize::try_from(sender.tag()).ok().and_then(|i| Appearance::ALL.get(i).copied());
+            if let Some(appearance) = chosen {
+                with(|app| app.choose_appearance(appearance));
+            }
+        }
+
         #[unsafe(method(blankrShowPanel:))]
         fn show_panel(&self, _sender: Option<&AnyObject>) {
             with(App::show_panel);
@@ -209,14 +223,24 @@ fn observe_system(delegate: &Delegate) {
             None,
         );
     }
-    blankr_ui::mac::observe(messages::APPEARANCE_CHANGED, |value| {
-        with(|app| app.apply_appearance(value.parse().ok()));
+    blankr_ui::mac::observe(messages::LOOK_FROM_PANEL, |message| {
+        if let Some(look) = Look::parse(&message) {
+            with(|app| app.show_look(look));
+        }
     });
     blankr_ui::mac::on_display_options_changed(|| {
         with(App::refresh_glass);
     });
     #[cfg(feature = "test-hooks")]
-    blankr_ui::mac::observe("testAppearance", |value| blankr_ui::mac::force_appearance(value == "dark"));
+    blankr_ui::mac::observe("testAppearance", |value| blankr_ui::mac::pretend_system_appearance(value == "dark"));
+    #[cfg(feature = "test-hooks")]
+    blankr_ui::mac::observe("testTheme", |value| {
+        with(|app| app.choose_appearance(blankr_core::theme::Appearance::from_key(&value)));
+    });
+    #[cfg(feature = "test-hooks")]
+    blankr_ui::mac::observe("testEditorSnapshot", |path| {
+        with(|app| app.test_snapshot(&path));
+    });
     #[cfg(feature = "test-hooks")]
     blankr_ui::mac::observe("testZoom", |value| {
         let zoom_in = value != "out";
@@ -291,7 +315,7 @@ pub fn run() {
     NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     #[cfg(feature = "test-hooks")]
     if let Ok(appearance) = std::env::var("BLANKR_TEST_APPEARANCE") {
-        blankr_ui::mac::force_appearance(appearance == "dark");
+        blankr_ui::mac::pretend_system_appearance(appearance == "dark");
     }
     // SAFETY: plain NSObject initialization.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };

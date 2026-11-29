@@ -21,7 +21,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     Database(rusqlite::Error),
     Io(std::io::Error),
-    /// The file was written by a newer version of Blankr. and is left untouched.
+    /// The file was written by a newer version of the app and is left untouched.
     TooNew,
 }
 
@@ -30,7 +30,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Database(e) => write!(f, "{e}"),
             Error::Io(e) => write!(f, "{e}"),
-            Error::TooNew => write!(f, "This data was saved by a newer version of Blankr."),
+            Error::TooNew => write!(f, "This data was saved by a newer version of this app."),
         }
     }
 }

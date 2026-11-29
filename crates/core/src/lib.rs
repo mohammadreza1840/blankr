@@ -1,4 +1,4 @@
-//! Everything about Blankr. that does not depend on an operating system: documents,
+//! Everything about blankr. that does not depend on an operating system: documents,
 //! tabs and autosave, language detection, syntax highlighting, Markdown, list editing,
 //! zoom and colors. Both the macOS and Windows editors are thin layers over this crate.
 

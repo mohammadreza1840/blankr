@@ -73,7 +73,7 @@ fn load() {
     LOADED.call_once(|| {
         // SAFETY: a system library, kept loaded for the life of the program.
         if let Err(error) = unsafe { LoadLibraryW(w!("Msftedit.dll")) } {
-            eprintln!("Blankr: the text control could not be loaded: {error}");
+            eprintln!("{}: the text control could not be loaded: {error}", crate::product().name);
         }
     });
 }
@@ -158,7 +158,7 @@ impl RichEdit {
                         edit.paste_plain();
                         return Some(LRESULT(0));
                     }
-                    // The control's own formatting shortcuts, which Blankr doesn't offer.
+                    // The control's own formatting shortcuts, which these apps don't offer.
                     let formatting = [b'E', b'R', b'L', b'J', b'1', b'2', b'5'];
                     if held.control
                         && !held.alt

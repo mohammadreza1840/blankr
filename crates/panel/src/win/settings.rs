@@ -2,19 +2,22 @@
 
 use std::cell::{Cell, RefCell};
 
-use blankr_core::theme::{ACCENT, CHROME, DANGER, EDITOR_BG, Rgba, SECONDARY_TEXT, TEXT, rgb};
+use blankr_core::theme::{ACCENT, Appearance, DANGER, EDITOR_BG, IDLE_TAB, Rgba, SECONDARY_TEXT, SEPARATOR, TEXT, rgb};
 use blankr_store::{Sort, privacy};
+use blankr_ui::product;
 use blankr_ui::win::windows::Win32::Foundation::HWND;
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::windows::core::w;
 use blankr_ui::win::{
-    Button, Font, GlassSupport, after, choose_files, create_control, glass_support, set_colors, style_scrollbars,
-    themed, tooltip, window_text,
+    Align, Button, Font, GlassSupport, after, choose_files, companion_running, create_control, glass_support, ink,
+    set_colors, style_scrollbars, themed, tooltip, window_text,
 };
 
-use super::app::{App, Shortcut};
+use super::app::{App, Shortcut, quit_title};
 use super::hotkeys::Problem;
-use super::page::{Column, Dropdown, Label, ScrollPage, Style, Tick, paint_label, set_font, set_text, symbol_button};
+use super::page::{
+    Column, Dropdown, Label, ScrollPage, Style, Tick, backdrop, paint_label, plain, set_font, set_text, symbol_button,
+};
 use super::system::{self, LoginState};
 
 const LEFT: f64 = 18.0;
@@ -40,6 +43,7 @@ enum Command {
     Quit,
     StartupSettings,
     Shortcut(Shortcut),
+    Theme(Appearance),
 }
 
 const SIZES: &[(u32, &str)] =
@@ -47,10 +51,6 @@ const SIZES: &[(u32, &str)] =
 const AGES: &[(u32, &str)] = &[(0, "Until pushed out"), (1, "1 day"), (7, "7 days"), (30, "30 days"), (90, "90 days")];
 const ORDERS: &[(Sort, &str)] =
     &[(Sort::LastCopied, "Last copied"), (Sort::FirstCopied, "First copied"), (Sort::MostCopied, "Most copied")];
-
-fn chrome() -> Rgba {
-    themed(CHROME)
-}
 
 /// Runs a command once the control that sent it is free to be rebuilt.
 fn send(command: Command) {
@@ -61,19 +61,19 @@ fn send(command: Command) {
 
 fn heading(c: &mut Column, title: &str) {
     c.y += 14.0;
-    let style = Style::new(11.0, themed(SECONDARY_TEXT), chrome()).semibold();
+    let style = Style::new(11.0, themed(SECONDARY_TEXT), plain()).semibold();
     c.text_at(title, LEFT, c.y, c.width() - 2.0 * LEFT, style);
     c.y += 22.0;
 }
 
 fn note(c: &mut Column, content: &str, color: Rgba) {
-    let (_, height) = c.text_at(content, LEFT, c.y, c.width() - 2.0 * LEFT, Style::new(11.5, color, chrome()));
+    let (_, height) = c.text_at(content, LEFT, c.y, c.width() - 2.0 * LEFT, Style::new(11.5, color, plain()));
     c.y += height + 8.0;
 }
 
 fn checkbox(c: &mut Column, title: &str, on: bool, command: fn(bool) -> Command) {
     let width = c.width() - 2.0 * LEFT;
-    let tick = Tick { title, on, size: 12.5, background: chrome };
+    let tick = Tick { title, on, size: 12.5, wash: plain };
     c.checkbox(tick, LEFT, width, move |on| send(command(on)));
     c.y += 28.0;
 }
@@ -81,13 +81,13 @@ fn checkbox(c: &mut Column, title: &str, on: bool, command: fn(bool) -> Command)
 fn buttons(c: &mut Column, list: Vec<(&str, Command)>) {
     let mut x = LEFT;
     for (title, command) in list {
-        x += c.button(title, x, chrome, move || send(command.clone())) + 8.0;
+        x += c.button(title, x, plain, move || send(command.clone())) + 8.0;
     }
     c.y += 32.0;
 }
 
 fn row_title(c: &mut Column, title: &str) {
-    c.text_at(title, LEFT, c.y + 4.0, 150.0, Style::new(12.5, themed(TEXT), chrome()));
+    c.text_at(title, LEFT, c.y + 4.0, 150.0, Style::new(12.5, themed(TEXT), plain()));
 }
 
 fn dropdown<T: Copy + PartialEq + 'static>(
@@ -101,7 +101,7 @@ fn dropdown<T: Copy + PartialEq + 'static>(
     let names = choices.iter().map(|(_, name)| *name).collect();
     let selected = choices.iter().position(|(v, _)| *v == current).unwrap_or(0);
     let width = c.width() - 2.0 * LEFT - 160.0;
-    let menu = Dropdown { name: title, choices: names, selected, background: chrome };
+    let menu = Dropdown { name: title, choices: names, selected, wash: plain };
     c.dropdown(menu, LEFT + 160.0, width, move |index| {
         if let Some((value, _)) = choices.get(index) {
             send(command(*value));
@@ -128,7 +128,7 @@ fn shortcut(c: &mut Column, app: &App, which: Shortcut, title: &str) {
     let button = Button::new(c.view.hwnd, &name, move |canvas, state| {
         let color = themed(if recording { ACCENT } else { TEXT });
         let label = Label { text: &shown, font: Font::semibold(12.5 * scale), color, prominent: true, scale };
-        paint_label(canvas, state, chrome(), label);
+        paint_label(canvas, state, plain(), label);
     })
     .on_click(move || send(Command::Shortcut(which)));
     let width = c.width() - 2.0 * LEFT - 160.0;
@@ -145,6 +145,45 @@ fn shortcut(c: &mut Column, app: &App, which: Shortcut, title: &str) {
         ),
         None => {}
     }
+}
+
+/// System, Light or Dark, side by side with the chosen one filled in.
+fn theme_choice(c: &mut Column, current: Appearance) {
+    const GAP: f64 = 3.0;
+    row_title(c, "Theme");
+    let scale = c.scale;
+    let (left, total) = (LEFT + 152.0, c.width() - 2.0 * LEFT - 152.0);
+    let each = (total - 2.0 * GAP) / Appearance::ALL.len() as f64;
+    for (index, appearance) in Appearance::ALL.into_iter().enumerate() {
+        let chosen = appearance == current;
+        let title = appearance.title();
+        let name = format!("Theme: {title}{}", if chosen { ", selected" } else { "" });
+        let button = Button::new(c.view.hwnd, &name, move |canvas, state| {
+            backdrop(canvas, plain());
+            let radius = 5.0 * scale;
+            if chosen {
+                canvas.round(canvas.bounds(), radius, themed(ACCENT));
+            } else {
+                canvas.round(canvas.bounds(), radius, themed(IDLE_TAB));
+                canvas.outline(canvas.bounds(), radius, themed(SEPARATOR), 1.0);
+                if state.hover || state.pressed {
+                    canvas.round(canvas.bounds(), radius, Rgba { a: 0.07, ..themed(TEXT) });
+                }
+            }
+            if state.focused {
+                canvas.outline(canvas.bounds(), radius, themed(TEXT), scale.max(1.0));
+            }
+            let (font, color) = if chosen {
+                (Font::semibold(12.0 * scale), rgb(0xFFFFFF))
+            } else {
+                (Font::ui(12.0 * scale), ink(themed(TEXT)))
+            };
+            canvas.text(title, canvas.bounds(), &font, color, Align::Center);
+        })
+        .on_click(move || send(Command::Theme(appearance)));
+        c.place(button.hwnd, left + (each + GAP) * index as f64, c.y, each, 24.0);
+    }
+    c.y += 32.0;
 }
 
 /// A program's name, for the list of excluded ones.
@@ -201,16 +240,21 @@ impl SettingsView {
             note(c, "Switched off in Windows' startup settings.", ORANGE);
             buttons(c, vec![("Open Startup Settings", Command::StartupSettings)]);
         }
-        checkbox(c, "Keep running in the system tray", true, Command::Tray);
-        note(c, "Turning this off closes this panel and stops all background activity.", secondary);
+        // A panel of its own is simply quit; only the editor's can be switched off.
+        if product().has_editor {
+            checkbox(c, "Keep running in the system tray", true, Command::Tray);
+            note(c, "Turning this off closes this panel and stops all background activity.", secondary);
+        }
 
         heading(c, "Appearance");
+        let look = app.look();
+        theme_choice(c, look.appearance);
         row_title(c, "Glass");
-        let shown = format!("{}%", app.transparency());
-        let style = Style::new(12.0, secondary, chrome());
+        let shown = format!("{}%", look.transparency);
+        let style = Style::new(12.0, secondary, plain());
         let (percent, _) = c.text_at(&shown, c.width() - LEFT - 38.0, c.y + 4.0, 38.0, style);
         self.percent.set(percent.0 as isize);
-        c.slider("Glass", app.transparency(), LEFT + 152.0, width - 192.0, |value| {
+        c.slider("Glass", look.transparency, LEFT + 152.0, width - 192.0, |value| {
             // Shown while the slider is dragged, so the page is not rebuilt under it.
             super::with(|app| {
                 let percent = value.clamp(0, 100) as u8;
@@ -220,11 +264,11 @@ impl SettingsView {
         });
         c.y += 32.0;
         match glass_support() {
-            GlassSupport::Yes => note(
-                c,
-                "Frosted glass behind the title bar, tabs and toolbars. 0% is solid; higher lets more show through.",
-                secondary,
-            ),
+            GlassSupport::Yes => {
+                let what = if product().has_editor { "the panel and the editor" } else { "the panel" };
+                let content = format!("Frosted glass for {what}. 0% is solid; higher lets more show through.");
+                note(c, &content, secondary);
+            }
             GlassSupport::TurnedOff => note(
                 c,
                 "Windows stay solid while transparency effects are off in Windows Settings, or high contrast is on.",
@@ -244,6 +288,14 @@ impl SettingsView {
 
         heading(c, "Clipboard history");
         checkbox(c, "Record what I copy", settings.clipboard_enabled, Command::Record);
+        if settings.clipboard_enabled && companion_running() {
+            let content = format!(
+                "{} is running too and keeps a history of its own. Turn recording off in one of them if you only \
+                 want one.",
+                product().companion.name
+            );
+            note(c, &content, secondary);
+        }
         if settings.clipboard_enabled {
             checkbox(c, "Pause recording", settings.paused, Command::Pause);
             let next = if app.ignoring_next_copy() { "Next copy will be ignored" } else { "Ignore Next Copy" };
@@ -264,12 +316,12 @@ impl SettingsView {
         let scale_cell = std::rc::Rc::new(Cell::new(scale));
         for id in &settings.excluded_apps {
             let name = app_name(app, id);
-            let style = Style::new(12.0, secondary, chrome());
+            let style = Style::new(12.0, secondary, plain());
             let (label, _) = c.text_at(&name, LEFT + 8.0, c.y + 3.0, width - 40.0, style);
             tooltip(label, id);
             let removed = id.clone();
             let help = format!("Stop excluding {name}");
-            let remove = symbol_button(c.view.hwnd, &help, "\u{E711}", 9.0, scale_cell.clone(), chrome)
+            let remove = symbol_button(c.view.hwnd, &help, "\u{E711}", 9.0, scale_cell.clone(), plain)
                 .on_click(move || send(Command::RemoveApp(removed.clone())));
             tooltip(remove.hwnd, &help);
             c.place(remove.hwnd, c.width() - LEFT - 22.0, c.y, 22.0, 22.0);
@@ -302,12 +354,14 @@ impl SettingsView {
         let clear = if confirm == Some(Command::Clear) { "Click Again to Clear" } else { "Clear History" };
         let all = if confirm == Some(Command::ClearAll) { "Click Again to Remove All" } else { "Clear Including Pins" };
         buttons(c, vec![(clear, Command::Clear), (all, Command::ClearAll)]);
-        note(c, "Notes and clipboard history stay on this PC. Blankr. never sends them anywhere.", secondary);
+        let name = product().name;
+        let content = format!("Notes and clipboard history stay on this PC. {name} never sends them anywhere.");
+        note(c, &content, secondary);
         let message = self.message.borrow().clone();
         if !message.is_empty() {
             note(c, &message, themed(DANGER));
         }
-        buttons(c, vec![("Quit Blankr. Tray", Command::Quit)]);
+        buttons(c, vec![(&quit_title(), Command::Quit)]);
         c.y += 12.0;
     }
 
@@ -345,8 +399,8 @@ impl SettingsView {
             Command::AddApp => {
                 app.set_modal(true);
                 let chosen = app.panel().map_or_else(Vec::new, |owner| {
-                    let title = "Choose apps whose copies Blankr. should never record";
-                    choose_files(owner, title, &[("Programs", "*.exe")])
+                    let title = format!("Choose apps whose copies {} should never record", product().name);
+                    choose_files(owner, &title, &[("Programs", "*.exe")])
                 });
                 for path in chosen {
                     let path = path.to_string_lossy().into_owned();
@@ -371,6 +425,8 @@ impl SettingsView {
             Command::Quit => return app.quit(),
             Command::StartupSettings => system::open_startup_settings(),
             Command::Shortcut(which) => return app.start_recording(which),
+            // Shows the new colors, this page's included.
+            Command::Theme(appearance) => return app.choose_appearance(appearance),
         }
         app.refresh_settings();
     }

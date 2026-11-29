@@ -87,11 +87,16 @@ impl Drop for Held {
 #[derive(Default)]
 pub struct KeepAwake(RefCell<Option<Held>>);
 
+/// How the request to stay awake is listed by macOS.
+fn keep_awake_name() -> String {
+    format!("{} Keep Awake", blankr_ui::product().name)
+}
+
 fn declare_activity(id: &Cell<u32>) {
     if screen_put_away() {
         return;
     }
-    let name = ns("Blankr. Keep Awake");
+    let name = ns(&keep_awake_name());
     let mut current = id.get();
     // SAFETY: a string, "local user" activity, and the id to create or refresh.
     if unsafe { IOPMAssertionDeclareUserActivity(cf(&name), 0, &mut current) } == 0 {
@@ -112,7 +117,7 @@ impl Tool for KeepAwake {
         if self.is_on() {
             return Ok(());
         }
-        let assertion = Assertion::display("Blankr. Keep Awake")
+        let assertion = Assertion::display(&keep_awake_name())
             .ok_or_else(|| Note::new("macOS didn't accept the request to stay awake."))?;
         let activity = Rc::new(Cell::new(0));
         let shared = activity.clone();

@@ -155,8 +155,13 @@ impl Notes {
     }
 
     /// The panel's settings, or the defaults.
+    /// What was saved, if anything has been.
+    pub fn saved_settings(&self) -> Result<Option<Settings>> {
+        Ok(self.value(SETTINGS)?.and_then(|v| serde_json::from_str(&v).ok()))
+    }
+
     pub fn settings(&self) -> Result<Settings> {
-        Ok(self.value(SETTINGS)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+        Ok(self.saved_settings()?.unwrap_or_default())
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {

@@ -1,17 +1,18 @@
 //! The floating panel under the menu bar icon. It takes the keyboard without bringing
-//! Blankr. forward, so the app you were in stays active and can receive a paste. It stays
-//! open, above other windows and on every desktop, until it is closed.
+//! blankr. forward, so the app you were in stays active and can receive a paste. It stays
+//! open, above other windows and on every desktop, until it is closed or another menu
+//! bar item is used.
 
 use blankr_ui::mac::{Backdrop, Edge, Glass, IconButton, Style, mtm, ns, rect};
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSEventModifierFlags, NSFontWeightRegular, NSMenu,
-    NSMenuItem, NSPanel, NSScreen, NSSegmentSwitchTracking, NSSegmentedControl, NSView, NSWindow,
-    NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSApplication, NSBackingStoreType, NSEventModifierFlags, NSFontWeightRegular, NSMenu, NSMenuItem, NSPanel,
+    NSScreen, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior,
+    NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::Delegate;
 use super::app::Page;
@@ -24,6 +25,14 @@ const HEADER: f64 = 44.0;
 const RADIUS: f64 = 16.0;
 /// Above ordinary windows and full-screen apps, like a menu.
 const LEVEL: isize = 25;
+const TAB_WIDTH: f64 = 44.0;
+/// The tabs, in order: the page, its symbol and its name.
+const TABS: [(Page, &str, &str); 4] = [
+    (Page::Notes, "note.text", "Quick Notes"),
+    (Page::Clipboard, "list.clipboard", "Clipboard History"),
+    (Page::System, "speedometer", "System Monitor"),
+    (Page::Other, "square.grid.2x2", "Other"),
+];
 
 define_class!(
     // SAFETY: NSPanel allows subclassing; this subclass has no Drop.
@@ -42,9 +51,9 @@ define_class!(
 
 pub struct PanelWindow {
     panel: Retained<Panel>,
-    tabs: Retained<NSSegmentedControl>,
+    tabs: [Retained<IconButton>; TABS.len()],
     gear: Retained<IconButton>,
-    pages: [Retained<NSView>; 4],
+    pages: [Retained<NSView>; 5],
     glass: Glass,
 }
 
@@ -52,13 +61,14 @@ fn index(page: Page) -> usize {
     match page {
         Page::Notes => 0,
         Page::Clipboard => 1,
-        Page::Other => 2,
-        Page::Settings => 3,
+        Page::System => 2,
+        Page::Other => 3,
+        Page::Settings => 4,
     }
 }
 
 impl PanelWindow {
-    pub fn new(delegate: &Delegate, pages: [&NSView; 4]) -> PanelWindow {
+    pub fn new(delegate: &Delegate, pages: [&NSView; 5]) -> PanelWindow {
         let frame = rect(0.0, 0.0, WIDTH, HEIGHT);
         let style =
             NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView | NSWindowStyleMask::NonactivatingPanel;
@@ -72,7 +82,7 @@ impl PanelWindow {
                 defer: true,
             ]
         };
-        panel.setTitle(&ns("Blankr."));
+        panel.setTitle(&ns(blankr_ui::product().name));
         panel.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         panel.setTitlebarAppearsTransparent(true);
         for button in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
@@ -81,9 +91,12 @@ impl PanelWindow {
             }
         }
         panel.setLevel(if quiet() { 0 } else { LEVEL });
-        panel.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary,
-        );
+        // A test copy stays out of the way of full-screen apps.
+        if !quiet() {
+            panel.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary,
+            );
+        }
         panel.setHidesOnDeactivate(false);
         // SAFETY: the window is kept for the life of the program.
         unsafe { panel.setReleasedWhenClosed(false) };
@@ -91,45 +104,39 @@ impl PanelWindow {
         panel.setAnimationBehavior(NSWindowAnimationBehavior::UtilityWindow);
         panel.setDelegate(Some(ProtocolObject::from_ref(delegate)));
 
-        // From back to front: the glass or solid background, a denser tint behind the
-        // pages, and the controls.
+        // The glass or solid background, with the controls on it.
         let root = Backdrop::new(None, &[]);
         root.setFrame(frame);
         panel.setContentView(Some(&root));
         let glass = Glass::new(&panel, &root, RADIUS);
-        let paper = glass.paper();
-        paper.setFrame(rect(0.0, HEADER, WIDTH, HEIGHT - HEADER));
-        paper.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
         let header = Backdrop::new(None, &[Edge::Bottom]);
-        let labels = NSArray::from_retained_slice(&[ns("Quick Notes"), ns("Clipboard"), ns("Other")]);
-        // SAFETY: the delegate implements the action and outlives the control.
-        let tabs = unsafe {
-            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
-                &labels,
-                NSSegmentSwitchTracking::SelectOne,
-                Some(delegate),
-                Some(sel!(blankrTabChosen:)),
-                mtm(),
-            )
-        };
+        header.setFrame(rect(0.0, 0.0, WIDTH, HEADER));
+        let trough = Backdrop::new(None, &[]);
+        trough.outline(8.0);
+        let across = TAB_WIDTH * TABS.len() as f64;
+        let left = ((WIDTH - across) / 2.0).round();
+        trough.setFrame(rect(left - 3.0, 7.0, across + 6.0, 30.0));
+        header.addSubview(&trough);
+        let tabs = std::array::from_fn(|i| {
+            let (page, icon, name) = TABS[i];
+            let tab = IconButton::new(Style::tool(1.2), name, move || {
+                blankr_ui::mac::after(0.0, move || {
+                    super::with(|app| app.show(page));
+                });
+            });
+            // SAFETY: AppKit's weight constant.
+            tab.set_symbol(icon, 14.0, unsafe { NSFontWeightRegular });
+            tab.setFrame(rect(left + TAB_WIDTH * i as f64, 10.0, TAB_WIDTH, 24.0));
+            header.addSubview(&tab);
+            tab
+        });
         let gear = IconButton::new(Style::tool(1.0), "Settings", || {
             super::with(|app| app.toggle_settings());
         });
         // SAFETY: AppKit's weight constant.
         gear.set_symbol("gearshape", 14.0, unsafe { NSFontWeightRegular });
-        header.addSubview(&tabs);
-        header.addSubview(&gear);
-        header.setFrame(rect(0.0, 0.0, WIDTH, HEADER));
-        let size = tabs.fittingSize();
-        tabs.setFrame(rect(
-            ((WIDTH - size.width) / 2.0).round(),
-            ((HEADER - size.height) / 2.0).round(),
-            size.width,
-            size.height,
-        ));
         gear.setFrame(rect(WIDTH - 36.0, 9.0, 26.0, 26.0));
+        header.addSubview(&gear);
         root.addSubview(&header);
 
         let pages = pages.map(|page| {
@@ -154,22 +161,15 @@ impl PanelWindow {
         for (i, view) in self.pages.iter().enumerate() {
             view.setHidden(i != index(page));
         }
-        self.tabs.setSelectedSegment(match page {
-            Page::Notes => 0,
-            Page::Clipboard => 1,
-            Page::Other => 2,
-            Page::Settings => -1,
-        });
+        for (tab, (own, _, _)) in self.tabs.iter().zip(TABS) {
+            tab.set_active(page == own);
+        }
         self.gear.set_active(page == Page::Settings);
     }
 
     #[cfg(feature = "test-hooks")]
     pub fn window(&self) -> &NSWindow {
         &self.panel
-    }
-
-    pub fn selected_tab(&self) -> isize {
-        self.tabs.selectedSegment()
     }
 
     pub fn visible(&self) -> bool {
@@ -202,7 +202,13 @@ impl PanelWindow {
     }
 
     pub fn show(&self) {
-        if quiet() {
+        if blankr_ui::mac::offscreen() {
+            return;
+        }
+        if blankr_ui::mac::underneath() {
+            self.panel.setLevel(-1);
+            self.panel.orderFrontRegardless();
+        } else if quiet() {
             // Tests look at the panel without disturbing whoever is using the computer.
             self.panel.orderBack(None);
         } else {

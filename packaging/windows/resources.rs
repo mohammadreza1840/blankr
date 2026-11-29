@@ -12,7 +12,7 @@ fn embed(description: &str, file_name: &str) {
         winresource::WindowsResource::new()
             .set_icon_with_id("../../assets/windows/Blankr.ico", "1")
             .set_manifest_file("../../packaging/windows/app.manifest")
-            .set("ProductName", "Blankr.")
+            .set("ProductName", "blankr.")
             .set("FileDescription", description)
             .set("OriginalFilename", file_name)
             .set("LegalCopyright", "\u{a9} 2026 novusian. All rights reserved.")

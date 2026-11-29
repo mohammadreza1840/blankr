@@ -7,11 +7,14 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
+use blankr_core::theme::{Appearance, Look};
 use blankr_core::workspace::{Platform, Workspace};
 use blankr_core::zoom::Zoom;
 use blankr_core::{DocumentKind, editing, highlight, text::line_count};
-use blankr_ui::keys;
-use blankr_ui::mac::{Backdrop, Debounce, Glass, Prefs, after, apply_edit, data_directory, mtm, ns, rect};
+use blankr_ui::mac::{
+    Backdrop, Debounce, Glass, Prefs, after, apply_edit, data_directory, mtm, ns, post, rect, use_appearance,
+};
+use blankr_ui::{keys, messages, save_look, saved_look};
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -50,7 +53,6 @@ pub struct App {
     root: Retained<Backdrop>,
     glass: Glass,
     /// Behind the text, keeping it legible over glass.
-    paper: Retained<Backdrop>,
     tabbar: TabBar,
     side: SidePanel,
     status: StatusBar,
@@ -130,6 +132,8 @@ fn editor_views(delegate: &Delegate) -> (Retained<NSScrollView>, Retained<TextVi
 
 /// The corner radius of an ordinary window, for the glass to follow.
 const WINDOW_RADIUS: f64 = 16.0;
+/// The width and height of the window the first time.
+const DEFAULT_SIDE: f64 = 600.0;
 
 fn editor_window(delegate: &Delegate) -> Retained<NSWindow> {
     let mtm = mtm();
@@ -143,7 +147,8 @@ fn editor_window(delegate: &Delegate) -> Retained<NSWindow> {
     let window = unsafe {
         let window = NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
-            rect(0.0, 0.0, 760.0, 760.0),
+            // Compact and square, like a sheet of paper to jot on.
+            rect(0.0, 0.0, DEFAULT_SIDE, DEFAULT_SIDE),
             style,
             NSBackingStoreType::Buffered,
             false,
@@ -151,15 +156,15 @@ fn editor_window(delegate: &Delegate) -> Retained<NSWindow> {
         window.setReleasedWhenClosed(false);
         window
     };
-    window.setTitle(&ns("Blankr."));
+    window.setTitle(&ns("blankr."));
     // The title bar and the tab bar read as one surface.
     window.setTitlebarAppearsTransparent(true);
     window.setRestorable(false);
-    // 400 below the title bar.
-    window.setMinSize(NSSize::new(600.0, 432.0));
+    window.setMinSize(NSSize::new(460.0, 420.0));
     window.setDelegate(Some(ProtocolObject::<dyn NSWindowDelegate>::from_ref(delegate)));
     window.center();
-    let autosave = ns("main");
+    // The size and place the user leaves it in come back next time.
+    let autosave = ns("editor");
     window.setFrameUsingName(&autosave);
     window.setFrameAutosaveName(&autosave);
     window
@@ -177,7 +182,6 @@ impl App {
         let root = Backdrop::new(None, &[]);
         window.setContentView(Some(&root));
         let glass = Glass::new(&window, &root, WINDOW_RADIUS);
-        let paper = glass.paper();
         let (tabbar, side, status, badge, preview) =
             (TabBar::new(), SidePanel::new(), StatusBar::new(), ZoomBadge::new(), Preview::new());
         root.addSubview(&scroll);
@@ -197,7 +201,6 @@ impl App {
             window,
             root,
             glass,
-            paper,
             tabbar,
             side,
             status,
@@ -219,7 +222,7 @@ impl App {
 
     /// Fills the window. Called once, after the app is reachable from callbacks.
     pub fn start(&self) {
-        self.apply_appearance(None);
+        self.show_look(saved_look(&self.prefs));
         self.show_tab();
         helper::sync(&self.prefs);
     }
@@ -263,7 +266,6 @@ impl App {
         self.side.view.setFrame(rect(width, title + top, side, (size.height - title - top).max(0.0)));
         self.side.layout();
         let editor = rect(0.0, title + top, width, height);
-        self.paper.setFrame(editor);
         if self.scroll.frame() != editor {
             self.scroll.setFrame(editor);
         }
@@ -606,7 +608,7 @@ impl App {
         let result = self.workspace.borrow_mut().close(id);
         if let Err(error) = result {
             self.alert(
-                &format!("Blankr. couldn't save \u{201C}{}\u{201D}.", error.title),
+                &format!("blankr. couldn't save \u{201C}{}\u{201D}.", error.title),
                 "The tab was left open so nothing is lost.",
             );
             return;
@@ -633,8 +635,8 @@ impl App {
         for path in failed {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             self.alert(
-                &format!("Blankr. couldn't open \u{201C}{name}\u{201D}."),
-                "Blankr. shows notes, Markdown and code. This file isn't text it can read (it may be an image, \
+                &format!("blankr. couldn't open \u{201C}{name}\u{201D}."),
+                "blankr. shows notes, Markdown and code. This file isn't text it can read (it may be an image, \
                  archive or other binary file).",
             );
         }
@@ -678,7 +680,7 @@ impl App {
         self.autosave.cancel();
         self.flush();
         if let Err(error) = self.workspace.borrow_mut().save_all_for_termination() {
-            eprintln!("Blankr. could not record the session: {error}");
+            eprintln!("blankr. could not record the session: {error}");
         }
     }
 
@@ -687,7 +689,7 @@ impl App {
         self.autosave.cancel();
         self.flush();
         if let Err(error) = self.workspace.borrow().save_session() {
-            eprintln!("Blankr. could not record the session: {error}");
+            eprintln!("blankr. could not record the session: {error}");
         }
     }
 
@@ -728,6 +730,7 @@ impl App {
                 }
             }
             Tool::Panel => self.show_panel(),
+            Tool::Appearance => self.side.show_appearance_menu(),
         }
     }
 
@@ -763,10 +766,22 @@ impl App {
         self.refresh_side();
     }
 
-    /// Applies the glass transparency chosen in the panel's settings.
-    pub fn apply_appearance(&self, transparency: Option<u8>) {
-        let saved = || self.prefs.number(keys::GLASS_TRANSPARENCY).unwrap_or(0.0).clamp(0.0, 100.0) as u8;
-        self.glass.set(transparency.unwrap_or_else(saved));
+    pub fn appearance(&self) -> Appearance {
+        saved_look(&self.prefs).appearance
+    }
+
+    /// Shows a look chosen here or in the panel.
+    pub fn show_look(&self, look: Look) {
+        use_appearance(look.appearance);
+        self.glass.set(look.transparency);
+    }
+
+    /// Saves a theme chosen in the editor and shows it here and in the panel.
+    pub fn choose_appearance(&self, appearance: Appearance) {
+        let look = Look { appearance, ..saved_look(&self.prefs) };
+        save_look(&self.prefs, look);
+        self.show_look(look);
+        post(messages::LOOK_FROM_EDITOR, &look.message());
     }
 
     pub fn refresh_glass(&self) {
@@ -841,7 +856,19 @@ impl App {
             && self.window.attachedSheet().is_none()
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub fn test_snapshot(&self, path: &str) {
+        if let Some(view) = self.window.contentView() {
+            blankr_ui::mac::snapshot(&view, path);
+        }
+    }
+
     pub fn show_window(&self) {
-        self.window.makeKeyAndOrderFront(None);
+        if blankr_ui::mac::underneath() {
+            self.window.setLevel(-1);
+            self.window.orderFront(None);
+        } else if !blankr_ui::mac::offscreen() {
+            self.window.makeKeyAndOrderFront(None);
+        }
     }
 }

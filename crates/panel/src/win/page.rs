@@ -1,24 +1,28 @@
 //! Pieces the panel's pages share: wrapped text, tick boxes, switches, buttons, and a
 //! scrolling page that is rebuilt whenever something on it changes.
+//!
+//! Everything may sit on glass, so nothing paints a solid background: a control paints
+//! the window's own fill, any wash behind it, and its text and symbols on top.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use blankr_core::theme::{ACCENT, CHROME, IDLE_TAB, Rgba, SELECTED_TAB, SEPARATOR, TERTIARY_TEXT, TEXT, rgb};
+use blankr_core::theme::{
+    ACCENT, BASE, IDLE_TAB, Rgba, SECONDARY_TEXT, SELECTED_TAB, SEPARATOR, TERTIARY_TEXT, TEXT, alpha, rgb,
+};
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK,
-    DrawTextW, GetDC, HFONT, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, HFONT, OUT_DEFAULT_PRECIS,
 };
 use blankr_ui::win::windows::Win32::UI::Controls::{NMHDR, SetScrollInfo};
 use blankr_ui::win::windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::windows::core::{HSTRING, w};
 use blankr_ui::win::{
-    Align, Button, ButtonState, Canvas, Font, Surface, blend, client_size, create_control, destroy, focus, focused,
-    forget, icon_font, move_window, redraw_all, send, set_colors, set_window_text, show, style_scrollbars, text_width,
-    themed, window_rect,
+    Align, Button, ButtonState, Canvas, Font, Surface, client_size, create_control, destroy, focus, focused, forget,
+    icon_font, ink, label, move_window, redraw_all, send, set_colors, set_window_text, show, style_scrollbars,
+    text_height, text_width, themed, window_fill,
 };
 
 thread_local! {
@@ -58,19 +62,15 @@ pub fn set_font(control: HWND, pixels: f64, weight: i32) {
     send(control, WM_SETFONT, gdi_font(pixels, weight).0 as usize, 1);
 }
 
-/// How tall a control's text is when wrapped to `width` pixels.
-fn wrapped_height(text: &str, font: HFONT, width: i32) -> i32 {
-    let mut units: Vec<u16> = text.encode_utf16().collect();
-    let mut area = RECT { right: width, ..Default::default() };
-    // SAFETY: measuring on the screen's device context, which is released again.
-    unsafe {
-        let dc = GetDC(None);
-        let previous = SelectObject(dc, font.into());
-        DrawTextW(dc, &mut units, &mut area, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-        SelectObject(dc, previous);
-        ReleaseDC(None, dc);
-    }
-    area.bottom
+/// No wash: a control that stands directly on the window's background.
+pub fn plain() -> Rgba {
+    alpha(0x000000, 0.0)
+}
+
+/// Paints what is behind a control: the window's background and any wash on it.
+pub fn backdrop(canvas: &Canvas, wash: Rgba) {
+    canvas.fill(canvas.bounds(), window_fill());
+    canvas.fill(canvas.bounds(), wash);
 }
 
 /// How a piece of text looks, in design units until it is placed.
@@ -79,26 +79,28 @@ pub struct Style {
     pub size: f64,
     pub weight: i32,
     pub color: Rgba,
-    pub background: Rgba,
+    /// Laid over the window's background, as on a card.
+    pub wash: Rgba,
 }
 
 impl Style {
-    pub fn new(size: f64, color: Rgba, background: Rgba) -> Style {
-        Style { size, weight: 400, color, background }
+    pub fn new(size: f64, color: Rgba, wash: Rgba) -> Style {
+        Style { size, weight: 400, color, wash }
     }
 
     pub fn semibold(self) -> Style {
         Style { weight: 600, ..self }
     }
+
+    fn font(&self) -> Font {
+        Font { weight: self.weight, ..Font::ui(self.size) }
+    }
 }
 
 /// Plain text that screen readers can read; it wraps to its width.
-pub fn text(parent: HWND, content: &str, style: Style) -> HWND {
-    let Style { size: pixels, weight, color, background } = style;
-    // SS_NOPREFIX: "&" is just a character.
-    let control = create_control(w!("STATIC"), content, 0x0080 | WS_VISIBLE.0, WINDOW_EX_STYLE::default(), parent);
-    set_font(control, pixels, weight);
-    set_colors(control, blend(color, background), background);
+pub fn text(parent: HWND, content: &str, style: Style, align: Align) -> HWND {
+    let control = label(parent, content, style.font(), align);
+    set_colors(control, style.color, style.wash);
     control
 }
 
@@ -118,19 +120,19 @@ pub struct Label<'a> {
     pub scale: f64,
 }
 
-pub fn paint_label(canvas: &Canvas, state: ButtonState, background: Rgba, label: Label) {
+pub fn paint_label(canvas: &Canvas, state: ButtonState, wash: Rgba, label: Label) {
     let Label { text, font, color, prominent, scale } = label;
-    canvas.fill(canvas.bounds(), background);
+    backdrop(canvas, wash);
     let radius = 5.0 * scale;
     if prominent {
-        canvas.round(canvas.bounds(), radius, blend(themed(SELECTED_TAB), background));
-        canvas.outline(canvas.bounds(), radius, blend(themed(SEPARATOR), background), 1.0);
+        canvas.round(canvas.bounds(), radius, themed(SELECTED_TAB));
+        canvas.outline(canvas.bounds(), radius, themed(SEPARATOR), 1.0);
     }
     if state.hover || state.pressed {
         let strength = if state.pressed { 0.12 } else { 0.06 };
         canvas.round(canvas.bounds(), radius, Rgba { a: strength, ..themed(TEXT) });
     }
-    canvas.text(text, canvas.bounds(), &font, blend(color, background), Align::Center);
+    canvas.text(text, canvas.bounds(), &font, ink(color), Align::Center);
     focus_ring(canvas, state, radius, scale);
 }
 
@@ -141,17 +143,16 @@ pub fn symbol_button(
     glyph: &'static str,
     size: f64,
     scale: Rc<Cell<f64>>,
-    background: impl Fn() -> Rgba + 'static,
+    wash: impl Fn() -> Rgba + 'static,
 ) -> Button {
     Button::new(parent, name, move |canvas, state| {
         let scale = scale.get();
-        let under = background();
-        canvas.fill(canvas.bounds(), under);
+        backdrop(canvas, wash());
         if state.hover || state.pressed {
             let strength = if state.pressed { 0.12 } else { 0.07 };
             canvas.round(canvas.bounds(), 5.0 * scale, Rgba { a: strength, ..themed(TEXT) });
         }
-        let mut tint = blend(themed(blankr_core::theme::SECONDARY_TEXT), under);
+        let mut tint = ink(themed(SECONDARY_TEXT));
         if state.disabled {
             tint = Rgba { a: 0.35, ..tint };
         }
@@ -182,34 +183,48 @@ struct Scroll {
 /// A page that scrolls when its contents are taller than the panel.
 pub struct ScrollPage {
     pub view: Surface,
+    /// A scroll bar of its own beside the contents, which can be drawn on glass.
+    bar: HWND,
     content: RefCell<Content>,
     scroll: Rc<Scroll>,
 }
 
-fn place(view: HWND, scroll: &Scroll) {
+/// The width of a scroll bar on the page's display, in pixels.
+fn bar_width(view: HWND) -> i32 {
+    // SAFETY: queries about this window's display.
+    unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(view)) }
+}
+
+fn place(view: HWND, bar: HWND, scroll: &Scroll) {
     let (width, height) = client_size(view);
     let most = (scroll.height.get() - height).max(0);
     scroll.offset.set(scroll.offset.get().clamp(0, most));
-    let info = SCROLLINFO {
-        cbSize: size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-        nMin: 0,
-        nMax: (scroll.height.get() - 1).max(0),
-        nPage: height.max(0) as u32,
-        nPos: scroll.offset.get(),
-        ..Default::default()
-    };
-    // SAFETY: setting this window's own scroll bar.
-    unsafe {
-        SetScrollInfo(view, SB_VERT, &info, true);
+    let scrolls = most > 0;
+    let beside = if scrolls { width - bar_width(view) } else { width };
+    if scrolls {
+        let info = SCROLLINFO {
+            cbSize: size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+            nMin: 0,
+            nMax: (scroll.height.get() - 1).max(0),
+            nPage: height.max(0) as u32,
+            nPos: scroll.offset.get(),
+            ..Default::default()
+        };
+        move_window(bar, beside, 0, width - beside, height);
+        // SAFETY: setting this page's own scroll bar.
+        unsafe {
+            SetScrollInfo(bar, SB_CTL, &info, true);
+        }
     }
+    show(bar, scrolls);
     let content = HWND(scroll.content.get() as *mut _);
     if !content.is_invalid() {
-        move_window(content, 0, -scroll.offset.get(), width, scroll.height.get().max(height));
+        move_window(content, 0, -scroll.offset.get(), beside, scroll.height.get().max(height));
     }
 }
 
-fn scroll_message(view: HWND, scroll: &Scroll, message: u32, wparam: WPARAM) -> Option<LRESULT> {
+fn scroll_message(view: HWND, bar: HWND, scroll: &Scroll, message: u32, wparam: WPARAM) -> Option<LRESULT> {
     let page = client_size(view).1;
     let to = match message {
         WM_MOUSEWHEEL => scroll.offset.get() - i32::from((wparam.0 >> 16) as i16) / 2,
@@ -221,9 +236,9 @@ fn scroll_message(view: HWND, scroll: &Scroll, message: u32, wparam: WPARAM) -> 
             SB_THUMBTRACK | SB_THUMBPOSITION => {
                 let mut info =
                     SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_TRACKPOS, ..Default::default() };
-                // SAFETY: reading this window's own scroll bar.
+                // SAFETY: reading this page's own scroll bar.
                 unsafe {
-                    let _ = GetScrollInfo(view, SB_VERT, &mut info);
+                    let _ = GetScrollInfo(bar, SB_CTL, &mut info);
                 }
                 info.nTrackPos
             }
@@ -232,7 +247,7 @@ fn scroll_message(view: HWND, scroll: &Scroll, message: u32, wparam: WPARAM) -> 
         _ => return None,
     };
     scroll.offset.set(to);
-    place(view, scroll);
+    place(view, bar, scroll);
     Some(LRESULT(0))
 }
 
@@ -240,34 +255,48 @@ impl ScrollPage {
     pub fn new(parent: HWND) -> ScrollPage {
         let scroll = Rc::new(Scroll::default());
         let seen = scroll.clone();
+        let own_bar = Rc::new(Cell::new(0isize));
+        let found = own_bar.clone();
         let view = Surface::new(
             parent,
-            |canvas| canvas.fill(canvas.bounds(), themed(CHROME)),
-            move |hwnd, message, wparam, _| scroll_message(hwnd, &seen, message, wparam),
+            |canvas| canvas.fill(canvas.bounds(), window_fill()),
+            move |hwnd, message, wparam, _| scroll_message(hwnd, HWND(found.get() as *mut _), &seen, message, wparam),
         );
-        // SAFETY: giving this page a vertical scroll bar.
-        unsafe {
-            let style = GetWindowLongPtrW(view.hwnd, GWL_STYLE);
-            SetWindowLongPtrW(view.hwnd, GWL_STYLE, style | WS_VSCROLL.0 as isize);
-        }
-        ScrollPage { view, content: RefCell::default(), scroll }
+        // SBS_VERT; shown only while the page is taller than the panel.
+        let bar = create_control(w!("SCROLLBAR"), "", 1, WINDOW_EX_STYLE::default(), view.hwnd);
+        own_bar.set(bar.0 as isize);
+        ScrollPage { view, bar, content: RefCell::default(), scroll }
     }
 
     pub fn layout(&self) {
-        place(self.view.hwnd, &self.scroll);
+        place(self.view.hwnd, self.bar, &self.scroll);
+    }
+
+    /// How much of the page's width the scroll bar takes when it shows, in pixels.
+    pub fn bar_width(&self) -> i32 {
+        bar_width(self.view.hwnd)
+    }
+
+    /// Shows one child of `view` that paints all `height` pixels of the page itself.
+    pub fn show_painted(&self, content: HWND, height: i32) {
+        self.scroll.content.set(content.0 as isize);
+        self.scroll.height.set(height);
+        self.layout();
+    }
+
+    /// Colors the scroll bar for the theme.
+    pub fn style_bar(&self) {
+        style_scrollbars(self.bar);
     }
 
     /// Replaces the page's contents with what `fill` lays out.
     pub fn build(&self, scale: f64, fill: impl Fn(&mut Column)) {
-        let outer = window_rect(self.view.hwnd);
-        let mut width = outer.right - outer.left;
-        let height = outer.bottom - outer.top;
+        let (mut width, height) = client_size(self.view.hwnd);
         let mut column = self.column(scale, width);
         fill(&mut column);
         if column.height() > height {
             // It will scroll, so lay it out again beside the scroll bar.
-            // SAFETY: queries about this window's display.
-            width -= unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(self.view.hwnd)) };
+            width -= self.bar_width();
             discard(column.view, &column.controls);
             column = self.column(scale, width);
             fill(&mut column);
@@ -283,10 +312,9 @@ impl ScrollPage {
         let view = Surface::new(
             self.view.hwnd,
             move |canvas| {
-                let chrome = themed(CHROME);
-                canvas.fill(canvas.bounds(), chrome);
+                canvas.fill(canvas.bounds(), window_fill());
                 for card in painted.borrow().iter() {
-                    canvas.round(*card, 8.0 * scale, blend(themed(IDLE_TAB), chrome));
+                    canvas.round(*card, 8.0 * scale, themed(IDLE_TAB));
                 }
             },
             move |_, message, wparam: WPARAM, lparam: LPARAM| {
@@ -326,7 +354,7 @@ impl ScrollPage {
         let place_of_focus = old.controls.iter().position(|&c| c == focused);
         self.scroll.content.set(column.view.hwnd.0 as isize);
         self.scroll.height.set(height);
-        place(self.view.hwnd, &self.scroll);
+        place(self.view.hwnd, self.bar, &self.scroll);
         show(column.view.hwnd, true);
         let again = place_of_focus.and_then(|at| self.content.borrow().controls.get(at).copied());
         if let Some(control) = again {
@@ -335,7 +363,7 @@ impl ScrollPage {
         if let Some(view) = old.view {
             discard(view, &old.controls);
         }
-        style_scrollbars(self.view.hwnd);
+        self.style_bar();
         redraw_all(self.view.hwnd);
     }
 }
@@ -350,7 +378,7 @@ pub struct Tick<'a> {
     pub title: &'a str,
     pub on: bool,
     pub size: f64,
-    pub background: fn() -> Rgba,
+    pub wash: fn() -> Rgba,
 }
 
 /// What a button that opens a list of choices shows.
@@ -358,7 +386,7 @@ pub struct Dropdown<'a> {
     pub name: &'a str,
     pub choices: Vec<&'static str>,
     pub selected: usize,
-    pub background: fn() -> Rgba,
+    pub wash: fn() -> Rgba,
 }
 
 /// Lays controls out from top to bottom, in design units.
@@ -398,9 +426,8 @@ impl Column {
     /// Wrapped text at a position; returns its height in design units.
     pub fn text_at(&mut self, content: &str, x: f64, y: f64, width: f64, style: Style) -> (HWND, f64) {
         let style = Style { size: style.size * self.scale, ..style };
-        let control = text(self.view.hwnd, content, style);
-        let font = gdi_font(style.size, style.weight);
-        let height = f64::from(wrapped_height(content, font, self.px(width))) / self.scale;
+        let control = text(self.view.hwnd, content, style, Align::Left);
+        let height = text_height(content, &style.font(), f64::from(self.px(width))) / self.scale;
         self.place(control, x, y, width, height + 1.0);
         (control, height)
     }
@@ -414,12 +441,11 @@ impl Column {
     /// A tick box with its title.
     pub fn checkbox(&mut self, tick: Tick, x: f64, width: f64, action: impl Fn(bool) + 'static) {
         let scale = self.scale;
-        let Tick { title, on, size, background } = tick;
+        let Tick { title, on, size, wash } = tick;
         let name = format!("{title}, {}", if on { "checked" } else { "not checked" });
         let label = title.to_owned();
         let button = Button::new(self.view.hwnd, &name, move |canvas, state| {
-            let under = background();
-            canvas.fill(canvas.bounds(), under);
+            backdrop(canvas, wash());
             let side = (14.0 * scale).round() as i32;
             let top = (canvas.height - side) / 2;
             let square = RECT { left: 1, top, right: 1 + side, bottom: top + side };
@@ -427,14 +453,13 @@ impl Column {
                 canvas.round(square, 3.0 * scale, themed(ACCENT));
                 canvas.text("\u{E73E}", square, &icon_font(10.0 * scale), rgb(0xFFFFFF), Align::Center);
             } else {
-                let line = blend(themed(TERTIARY_TEXT), under);
-                canvas.outline(square, 3.0 * scale, line, scale.max(1.0));
+                canvas.outline(square, 3.0 * scale, ink(themed(TERTIARY_TEXT)), scale.max(1.0));
             }
             if state.hover {
                 canvas.round(square, 3.0 * scale, Rgba { a: 0.08, ..themed(TEXT) });
             }
             let area = RECT { left: square.right + (7.0 * scale) as i32, ..canvas.bounds() };
-            canvas.text(&label, area, &Font::ui(size * scale), blend(themed(TEXT), under), Align::Left);
+            canvas.text(&label, area, &Font::ui(size * scale), themed(TEXT), Align::Left);
             focus_ring(canvas, state, 4.0 * scale, scale);
         })
         .on_click(move || action(!on));
@@ -448,16 +473,15 @@ impl Column {
         on: bool,
         right: f64,
         middle: f64,
-        background: impl Fn() -> Rgba + 'static,
+        wash: impl Fn() -> Rgba + 'static,
         action: impl Fn(bool) + 'static,
     ) {
         let scale = self.scale;
         let name = format!("{name}, {}", if on { "on" } else { "off" });
         let button = Button::new(self.view.hwnd, &name, move |canvas, state| {
-            let under = background();
-            canvas.fill(canvas.bounds(), under);
+            backdrop(canvas, wash());
             let radius = f64::from(canvas.height) / 2.0;
-            let track = if on { themed(ACCENT) } else { blend(Rgba { a: 0.28, ..themed(TEXT) }, under) };
+            let track = if on { themed(ACCENT) } else { Rgba { a: 0.28, ..themed(TEXT) } };
             canvas.round(canvas.bounds(), radius, track);
             let inset = (2.0 * scale).round() as i32;
             let knob = canvas.height - 2 * inset;
@@ -475,7 +499,7 @@ impl Column {
         &mut self,
         title: &str,
         x: f64,
-        background: impl Fn() -> Rgba + 'static,
+        wash: impl Fn() -> Rgba + 'static,
         action: impl Fn() + 'static,
     ) -> f64 {
         let scale = self.scale;
@@ -484,7 +508,7 @@ impl Column {
         let button = Button::new(self.view.hwnd, title, move |canvas, state| {
             let font = Font::ui(12.0 * scale);
             let label = Label { text: &label, font, color: themed(TEXT), prominent: true, scale };
-            paint_label(canvas, state, background(), label);
+            paint_label(canvas, state, wash(), label);
         })
         .on_click(action);
         self.place(button.hwnd, x, self.y, width, 24.0);
@@ -494,18 +518,17 @@ impl Column {
     /// A button showing the current choice, which opens a menu of the others.
     pub fn dropdown(&mut self, menu: Dropdown, x: f64, width: f64, action: impl Fn(usize) + 'static) {
         let scale = self.scale;
-        let Dropdown { name, choices, selected, background } = menu;
+        let Dropdown { name, choices, selected, wash } = menu;
         let current = choices.get(selected).copied().unwrap_or("");
         let button = Button::new(self.view.hwnd, &format!("{name}: {current}"), move |canvas, state| {
-            let under = background();
             let font = Font::ui(12.0 * scale);
             let empty = Label { text: "", font, color: themed(TEXT), prominent: true, scale };
-            paint_label(canvas, state, under, empty);
+            paint_label(canvas, state, wash(), empty);
             let pad = (10.0 * scale) as i32;
             let area = RECT { left: pad, right: canvas.width - 3 * pad, ..canvas.bounds() };
             canvas.text(current, area, &Font::ui(12.0 * scale), themed(TEXT), Align::Left);
             let arrow = RECT { left: canvas.width - 3 * pad, ..canvas.bounds() };
-            let tint = blend(themed(TERTIARY_TEXT), under);
+            let tint = ink(themed(TERTIARY_TEXT));
             canvas.text("\u{E70D}", arrow, &icon_font(9.0 * scale), tint, Align::Center);
         });
         let hwnd = button.hwnd;
@@ -532,7 +555,7 @@ impl Column {
 
     /// A 0 to 100 slider.
     pub fn slider(&mut self, name: &str, value: u8, x: f64, width: f64, action: impl Fn(i32) + 'static) {
-        let control = super::slider::create(self.view.hwnd, name, value, themed(CHROME));
+        let control = super::slider::create(self.view.hwnd, name, value, themed(BASE));
         self.sliders.borrow_mut().push((control.0 as isize, Rc::new(action)));
         self.place(control, x, self.y, width, 24.0);
     }

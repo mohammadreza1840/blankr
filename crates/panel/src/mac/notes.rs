@@ -349,7 +349,7 @@ impl NotesView {
 
     fn failed(&self, what: &str, error: &blankr_store::Error) {
         self.say(&format!("{what}: {error}"));
-        eprintln!("Blankr: {what}: {error}");
+        eprintln!("{what}: {error}");
     }
 
     /// Shows the selected note and the row of notes.

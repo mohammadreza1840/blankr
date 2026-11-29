@@ -1,5 +1,5 @@
-//! One palette for both platforms, in light and dark, and how dense the tint over the
-//! glass is. Which of the two themes applies is the system's choice.
+//! One palette for both platforms, in light and dark, the choice between the two, and
+//! how dense the tint over the glass is.
 
 use crate::highlight::Role;
 
@@ -65,6 +65,8 @@ pub const SECONDARY_TEXT: Pair = pair(rgb(0x6E6E73), rgb(0x9A9A9F));
 pub const TERTIARY_TEXT: Pair = pair(rgb(0xA1A1A6), rgb(0x66666B));
 pub const ACCENT: Pair = pair(rgb(0x007AFF), rgb(0x0A84FF));
 pub const DANGER: Pair = pair(rgb(0xD70015), rgb(0xFF6961));
+pub const GOOD: Pair = pair(rgb(0x248A3D), rgb(0x30D158));
+pub const WARNING: Pair = pair(rgb(0xC93400), rgb(0xFF9F0A));
 
 /// The GitHub-style code palette.
 pub fn code_color(role: Role) -> Option<Pair> {
@@ -89,31 +91,93 @@ pub const NOTE_FONT_SIZE: f64 = 11.0;
 /// Size of code and Markdown source text, in points.
 pub const CODE_FONT_SIZE: f64 = 12.0;
 
+/// Whether the app follows the system's light or dark setting, or keeps to one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    /// In the order they are offered.
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Appearance::System => "System",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        }
+    }
+
+    /// As saved in preferences.
+    pub fn key(self) -> &'static str {
+        match self {
+            Appearance::System => "system",
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        }
+    }
+
+    /// Anything unknown or unset follows the system.
+    pub fn from_key(key: &str) -> Appearance {
+        Appearance::ALL.into_iter().find(|a| a.key() == key).unwrap_or_default()
+    }
+
+    pub fn is_dark(self, system_is_dark: bool) -> bool {
+        match self {
+            Appearance::System => system_is_dark,
+            Appearance::Light => false,
+            Appearance::Dark => true,
+        }
+    }
+}
+
+/// Everything the user chose about how the windows look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    pub appearance: Appearance,
+    /// How see-through the windows are, from 0 (solid) to 100.
+    pub transparency: u8,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look { appearance: Appearance::System, transparency: glass::DEFAULT }
+    }
+}
+
+impl Look {
+    /// As one program tells the other.
+    pub fn message(self) -> String {
+        format!("{}:{}", self.appearance.key(), self.transparency)
+    }
+
+    pub fn parse(message: &str) -> Option<Look> {
+        let (appearance, transparency) = message.split_once(':')?;
+        Some(Look {
+            appearance: Appearance::from_key(appearance),
+            transparency: transparency.parse::<u8>().ok()?.min(glass::MAXIMUM),
+        })
+    }
+}
+
 /// How dense the white or black tint over the glass is, for a transparency setting from
-/// 0 (solid) to 100. Frames let the most through; places where text is read and written
-/// keep a denser tint, so they stay legible over anything.
+/// 0 (solid) to 100. The whole window carries the same tint.
 pub mod glass {
     pub const MAXIMUM: u8 = 100;
+    /// What a new installation starts with.
+    pub const DEFAULT: u8 = 60;
+    /// The thinnest the tint gets. Windows' text fields fade along with their
+    /// background, so there it stays denser.
+    pub const THINNEST: f64 = if cfg!(windows) { 0.55 } else { 0.25 };
 
-    fn level(transparency: u8) -> f64 {
-        f64::from(transparency.min(MAXIMUM)) / f64::from(MAXIMUM)
-    }
-
-    /// Opacity of the tint behind title bars, tabs and toolbars.
-    pub fn frame_tint(transparency: u8) -> f64 {
-        1.0 - 0.70 * level(transparency)
-    }
-
-    /// Opacity of the tint behind text.
-    pub fn content_tint(transparency: u8) -> f64 {
-        1.0 - 0.42 * level(transparency)
-    }
-
-    /// The opacity of a second layer which, laid over the frame tint, gives the
-    /// content tint.
-    pub fn content_layer(transparency: u8) -> f64 {
-        let frame = frame_tint(transparency);
-        if frame >= 1.0 { 0.0 } else { (content_tint(transparency) - frame) / (1.0 - frame) }
+    /// Opacity of the tint, from 1 (solid) down to [`THINNEST`].
+    pub fn tint(transparency: u8) -> f64 {
+        let level = f64::from(transparency.min(MAXIMUM)) / f64::from(MAXIMUM);
+        1.0 - (1.0 - THINNEST) * level
     }
 
     #[cfg(test)]
@@ -122,24 +186,12 @@ pub mod glass {
 
         #[test]
         fn zero_is_solid_and_more_lets_more_through() {
-            assert_eq!(frame_tint(0), 1.0);
-            assert_eq!(content_tint(0), 1.0);
-            assert_eq!(content_layer(0), 0.0);
+            assert_eq!(tint(0), 1.0);
             for step in 1..=MAXIMUM {
-                assert!(frame_tint(step) < frame_tint(step - 1));
-                assert!(content_tint(step) < content_tint(step - 1));
+                assert!(tint(step) < tint(step - 1));
             }
-            assert_eq!(frame_tint(250), frame_tint(MAXIMUM));
-        }
-
-        #[test]
-        fn text_always_has_the_denser_tint() {
-            for step in 1..=MAXIMUM {
-                let (frame, content) = (frame_tint(step), content_tint(step));
-                assert!(content > frame && content >= 0.55);
-                let layered = frame + content_layer(step) * (1.0 - frame);
-                assert!((layered - content).abs() < 1e-9);
-            }
+            assert!((tint(MAXIMUM) - THINNEST).abs() < 1e-9);
+            assert_eq!(tint(250), tint(MAXIMUM));
         }
     }
 }
@@ -147,6 +199,21 @@ pub mod glass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_choices_survive_saving_and_messages() {
+        for appearance in Appearance::ALL {
+            assert_eq!(Appearance::from_key(appearance.key()), appearance);
+            let look = Look { appearance, transparency: 35 };
+            assert_eq!(Look::parse(&look.message()), Some(look));
+        }
+        assert_eq!(Appearance::from_key("sepia"), Appearance::System);
+        assert_eq!(Look::parse("dark:250").map(|l| l.transparency), Some(100));
+        assert_eq!(Look::parse("35"), None);
+        assert!(
+            Appearance::System.is_dark(true) && !Appearance::Light.is_dark(true) && Appearance::Dark.is_dark(false)
+        );
+    }
 
     #[test]
     fn blends_over_solid_and_see_through_colors() {

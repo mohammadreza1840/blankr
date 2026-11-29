@@ -1,7 +1,7 @@
 # Pushing a tag such as v2.0.0 builds both platforms and publishes the GitHub Release.
 # The website links to the fixed names, so it always serves the newest build:
-#   releases/latest/download/Blankr-macOS.dmg
-#   releases/latest/download/Blankr-Windows-Setup.exe
+#   releases/latest/download/blankr-macOS.dmg
+#   releases/latest/download/blankr-Windows-Setup.exe
 name: Release
 
 on:
@@ -40,5 +40,5 @@ jobs:
         run: |
           cd dist
           sha256sum -- *.dmg *.exe *.zip > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "Blankr. $GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "blankr. $GITHUB_REF_NAME" \
             --generate-notes --verify-tag *.dmg *.exe *.zip SHA256SUMS.txt

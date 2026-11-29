@@ -6,14 +6,15 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
-use blankr_core::theme::{EDITOR_BG, NOTE_FONT_SIZE, TEXT, code_color};
+use blankr_core::theme::{Appearance, EDITOR_BG, Look, NOTE_FONT_SIZE, TEXT, code_color};
 use blankr_core::workspace::{Platform, Workspace};
 use blankr_core::zoom::Zoom;
 use blankr_core::{DocumentKind, editing, highlight, rtf, text::flatten_line_breaks, text::line_count};
-use blankr_ui::keys;
 use blankr_ui::win::richedit::{RichEdit, Span, Style};
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use blankr_ui::win::windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+use blankr_ui::win::windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+};
 use blankr_ui::win::windows::Win32::System::Ole::RevokeDragDrop;
 use blankr_ui::win::windows::Win32::UI::Controls::NMHDR;
 use blankr_ui::win::windows::Win32::UI::Controls::RichEdit::EN_SELCHANGE;
@@ -22,11 +23,12 @@ use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use blankr_ui::win::windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::{
-    Align, CODE_FACE, Debounce, Frame, MenuItem, NOTE_FACE, Prefs, WindowSpec, after, alert, apply_glass, choose_files,
-    client_size, create_window as new_window, dark, data_directory, destroy, dpi_scale, focus, focused,
-    is_appearance_change, modifiers, move_window, popup_menu, quit_loop, redraw_all, set_clipboard_text, set_dark_mode,
-    set_glass_transparency, show, surface_message, system_dark, themed, work_area,
+    Align, CODE_FACE, Canvas, Debounce, MenuItem, NOTE_FACE, Prefs, WindowSpec, after, alert, apply_glass,
+    choose_files, client_size, create_window as new_window, dark, data_directory, destroy, dpi_scale, focus, focused,
+    is_appearance_change, is_glass, keep_active, modifiers, move_window, popup_menu, post, quit_loop, redraw_all, send,
+    set_clipboard_text, show, surface_message, system_dark, themed, use_look, window_fill, work_area,
 };
+use blankr_ui::{keys, messages, product, save_look, saved_look};
 
 use super::find::{self, Find};
 use super::gutter::Gutter;
@@ -36,13 +38,19 @@ use super::platform::{Content, WinPlatform};
 use super::preview::Preview;
 use super::sidepanel::{Model, Selection, SidePanel, Tool};
 use super::tabbar::{TabBar, TabInfo};
+use super::titlebar::TitleBar;
 
 /// Preference keys, shared with the Mac version.
 const LINE_NUMBERS: &str = "showLineNumbers";
 const COPY_LINE_BREAKS: &str = "copyPreservesLineBreaks";
 const UI_SCALE: &str = "uiScale";
 const READING_ZOOM: &str = "readingZoom";
-const WINDOW_FRAME: &str = "windowFrame";
+/// Not the name 1.x used, so that updating brings the compact window once.
+const WINDOW_FRAME: &str = "editorFrame";
+
+/// The size the window first opens at, and the least it can be, in design units.
+const DEFAULT_SIDE: f64 = 600.0;
+const MINIMUM: (f64, f64) = (460.0, 420.0);
 
 /// Typing pauses this long before the session is snapshotted, as insurance against crashes.
 const AUTOSAVE_DELAY: f64 = 2.0;
@@ -50,20 +58,15 @@ const HIGHLIGHT_DELAY: f64 = 0.25;
 /// Code is set a little smaller than the Mac's, which Windows draws larger.
 const CODE_POINTS: f64 = blankr_core::theme::CODE_FONT_SIZE - 1.0;
 
-/// The glass setting, which the panel's slider writes.
-fn transparency(prefs: &Prefs) -> u8 {
-    prefs.number(keys::GLASS_TRANSPARENCY).unwrap_or(0.0).clamp(0.0, 100.0) as u8
-}
-
 pub fn create_window() -> HWND {
-    let prefs = Prefs::shared();
-    set_dark_mode(system_dark());
-    set_glass_transparency(transparency(&prefs));
+    use_look(saved_look(&Prefs::shared()));
     new_window(
         WindowSpec {
             class: "Blankr.Editor",
-            title: "Blankr.",
-            style: WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            title: product().name,
+            // No system menu, so Windows draws no buttons of its own over the title bar
+            // this program draws. Everything else a window has stays.
+            style: WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
             ex_style: WINDOW_EX_STYLE::default(),
             frame: RECT { left: 100, top: 100, right: 860, bottom: 860 },
             parent: None,
@@ -76,7 +79,8 @@ pub fn create_window() -> HWND {
                 quit_loop();
             }
             surface_message(hwnd, message, wparam, lparam, &|canvas| {
-                canvas.fill(canvas.bounds(), themed(EDITOR_BG));
+                canvas.fill(canvas.bounds(), window_fill());
+                super::with(|app| app.paint_title(canvas));
             })
         }),
     )
@@ -104,6 +108,9 @@ fn dropped_files(drop: HDROP) -> Vec<PathBuf> {
 pub struct App {
     prefs: Prefs,
     window: HWND,
+    titlebar: TitleBar,
+    /// Where the window was before it filled the screen, while it does.
+    full_screen: Cell<Option<WINDOWPLACEMENT>>,
     tabbar: TabBar,
     side: SidePanel,
     status: StatusBar,
@@ -140,11 +147,14 @@ impl App {
         let gutter = Gutter::new(window, text);
         let (tabbar, side, status) = (TabBar::new(window), SidePanel::new(window), StatusBar::new(window));
         let (preview, badge) = (Preview::new(window), ZoomBadge::new(window));
+        let titlebar = TitleBar::new(window);
         App {
             line_numbers: Cell::new(prefs.bool(LINE_NUMBERS).unwrap_or(false)),
             copy_line_breaks: Cell::new(prefs.bool(COPY_LINE_BREAKS).unwrap_or(true)),
             prefs,
             window,
+            titlebar,
+            full_screen: Cell::new(None),
             tabbar,
             side,
             status,
@@ -168,6 +178,12 @@ impl App {
 
     /// Fills and shows the window. Called once, after the app is reachable from callbacks.
     pub fn start(&self, files: &[PathBuf]) {
+        // Windows measured the frame before this existed to answer; it measures again.
+        // SAFETY: refreshing the frame of this program's window.
+        unsafe {
+            let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(self.window, None, 0, 0, 0, 0, flags);
+        }
         let maximized = self.restore_frame();
         let text = self.text.hwnd;
         // SAFETY: windows of this thread. Dropped files open as tabs instead of being
@@ -188,6 +204,10 @@ impl App {
         unsafe {
             let _ = ShowWindow(self.window, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
         }
+        // Frosted even if another program keeps the keyboard.
+        if is_glass() {
+            send(self.window, WM_NCACTIVATE, 1, 0);
+        }
         self.refocus();
         self.open_files(files);
         helper::sync(&self.prefs);
@@ -204,8 +224,8 @@ impl App {
         self.refocus();
     }
 
-    /// Puts the window where it was; the first time, a square sized to the display.
-    /// Returns whether it was maximized.
+    /// Puts the window where it was; the first time, a compact square in the middle of
+    /// the screen. Returns whether it was maximized.
     fn restore_frame(&self) -> bool {
         let saved = self.prefs.string(WINDOW_FRAME).and_then(|text| {
             let n: Vec<i32> = text.split(',').filter_map(|p| p.parse().ok()).collect();
@@ -229,17 +249,17 @@ impl App {
             return maximized;
         }
         let screen = work_area(self.window);
-        let (width, height) = (screen.right - screen.left, screen.bottom - screen.top);
-        let shorter = width.min(height);
-        let side = ((f64::from(shorter) * 0.75) as i32).max((600.0 * dpi_scale(self.window)) as i32).min(shorter);
-        move_window(self.window, screen.left + (width - side) / 2, screen.top + (height - side) / 2, side, side);
+        let (across, down) = (screen.right - screen.left, screen.bottom - screen.top);
+        let side = (DEFAULT_SIDE * dpi_scale(self.window)).round() as i32;
+        let (width, height) = (side.min(across), side.min(down));
+        let (x, y) = (screen.left + (across - width) / 2, screen.top + (down - height) / 2);
+        move_window(self.window, x, y, width, height);
         false
     }
 
     fn save_frame(&self) {
-        let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        // SAFETY: a valid out parameter.
-        if unsafe { GetWindowPlacement(self.window, &mut placement) }.is_ok() {
+        // A window filling the screen is saved as it was before.
+        if let Some(placement) = self.full_screen.get().or_else(|| self.placement()) {
             let area = placement.rcNormalPosition;
             // A window closed while minimized comes back as it was before.
             let maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
@@ -249,9 +269,64 @@ impl App {
         }
     }
 
+    fn placement(&self) -> Option<WINDOWPLACEMENT> {
+        let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        // SAFETY: a valid out parameter.
+        unsafe { GetWindowPlacement(self.window, &mut placement) }.is_ok().then_some(placement)
+    }
+
+    /// F11: the window covers its whole screen, without frame or title bar, and back.
+    pub fn toggle_full_screen(&self) {
+        let framed = (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0 as isize;
+        let flags = SWP_NOOWNERZORDER | SWP_FRAMECHANGED;
+        // SAFETY: restyling and placing this program's window.
+        unsafe {
+            let style = GetWindowLongPtrW(self.window, GWL_STYLE);
+            if let Some(before) = self.full_screen.take() {
+                SetWindowLongPtrW(self.window, GWL_STYLE, style | framed);
+                let _ = SetWindowPlacement(self.window, &before);
+                let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+                let _ = SetWindowPos(self.window, None, 0, 0, 0, 0, flags | keep);
+            } else {
+                let monitor = MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST);
+                let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let Some(before) = self.placement() else { return };
+                if !GetMonitorInfoW(monitor, &mut screen).as_bool() {
+                    return;
+                }
+                // Known first: changing the style asks about the frame at once.
+                self.full_screen.set(Some(before));
+                SetWindowLongPtrW(self.window, GWL_STYLE, style & !framed);
+                let r = screen.rcMonitor;
+                let (width, height) = (r.right - r.left, r.bottom - r.top);
+                let _ = SetWindowPos(self.window, Some(HWND_TOP), r.left, r.top, width, height, flags);
+            }
+        }
+        self.layout();
+        redraw_all(self.window);
+    }
+
+    /// The height of the title bar this window draws, in pixels.
+    fn title_height(&self) -> i32 {
+        if self.full_screen.get().is_some() { 0 } else { TitleBar::height(dpi_scale(self.window)) }
+    }
+
+    fn paint_title(&self, canvas: &Canvas) {
+        if self.full_screen.get().is_none() {
+            self.titlebar.paint(canvas);
+        }
+    }
+
     // Window messages
 
     fn message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let full_screen = self.full_screen.get().is_some();
+        if let Some(result) = self.titlebar.message(message, wparam, lparam, full_screen) {
+            return Some(result);
+        }
+        if let Some(result) = keep_active(self.window, message, lparam) {
+            return Some(result);
+        }
         if message == find::message() {
             self.find.handle(lparam, self.text);
             return Some(LRESULT(0));
@@ -269,7 +344,7 @@ impl App {
                 let scale = dpi_scale(self.window);
                 // SAFETY: Windows passes a MINMAXINFO.
                 let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize = POINT { x: (600.0 * scale) as i32, y: (400.0 * scale) as i32 };
+                info.ptMinTrackSize = POINT { x: (MINIMUM.0 * scale) as i32, y: (MINIMUM.1 * scale) as i32 };
                 Some(LRESULT(0))
             }
             WM_DPICHANGED => {
@@ -322,7 +397,7 @@ impl App {
                 self.close();
                 Some(LRESULT(0))
             }
-            _ if is_appearance_change(message, lparam) => {
+            _ if is_appearance_change(message, wparam, lparam) => {
                 after(0.0, || {
                     super::with(App::apply_appearance);
                 });
@@ -438,6 +513,13 @@ impl App {
         let key = message.wParam.0 as u32;
         let held = modifiers();
         let in_text = message.hwnd == self.text.hwnd;
+        if key == u32::from(VK_F11.0) {
+            // Holding the key down switches once.
+            if message.lParam.0 & (1 << 30) == 0 {
+                self.toggle_full_screen();
+            }
+            return true;
+        }
         if key == u32::from(VK_F3.0) {
             self.find.again(self.window, self.text, !held.shift);
             return true;
@@ -545,12 +627,14 @@ impl App {
         let scale = self.pixels();
         let viewer = self.kind().is_viewer();
         let whole = |v: f64| v.round() as i32;
-        let top = whole(TabBar::height(scale));
+        let title = self.title_height();
+        self.titlebar.layout(dpi_scale(self.window), title > 0);
+        let top = title + whole(TabBar::height(scale));
         let side = whole(SidePanel::width(scale));
         let bottom = if viewer { whole(StatusBar::height(scale)) } else { 0 };
         let main = (width - side).max(0);
         let body = (height - top - bottom).max(0);
-        move_window(self.tabbar.view.hwnd, 0, 0, width, top);
+        move_window(self.tabbar.view.hwnd, 0, title, width, top - title);
         self.tabbar.layout();
         move_window(self.side.view.hwnd, main, top, side, (height - top).max(0));
         self.side.layout();
@@ -575,8 +659,7 @@ impl App {
         move_window(self.preview.view.hwnd, 0, top, main, body);
         show(self.status.view.hwnd, viewer);
         move_window(self.status.view.hwnd, 0, top + body, main, bottom);
-        // Glass shows behind the title bar, the tabs and the toolbars, not behind text.
-        apply_glass(self.window, Frame { top, right: side, bottom });
+        apply_glass(self.window);
         self.gutter.redraw();
     }
 
@@ -925,7 +1008,7 @@ impl App {
         let result = self.workspace.borrow_mut().close(id);
         if let Err(error) = result {
             self.alert(
-                &format!("Blankr. couldn't save \u{201C}{}\u{201D}.", error.title),
+                &format!("{} couldn't save \u{201C}{}\u{201D}.", product().name, error.title),
                 "The tab was left open so nothing is lost.",
             );
             return;
@@ -951,10 +1034,13 @@ impl App {
         }
         for path in failed {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let app = product().name;
             self.alert(
-                &format!("Blankr. couldn't open \u{201C}{name}\u{201D}."),
-                "Blankr. shows notes, Markdown and code. This file isn't text it can read (it may be an image, \
-                 archive or other binary file).",
+                &format!("{app} couldn't open \u{201C}{name}\u{201D}."),
+                &format!(
+                    "{app} shows notes, Markdown and code. This file isn't text it can read (it may be an image, \
+                     archive or other binary file)."
+                ),
             );
         }
     }
@@ -979,7 +1065,7 @@ impl App {
         self.autosave.cancel();
         self.flush();
         if let Err(error) = self.workspace.borrow_mut().save_all_for_termination() {
-            eprintln!("Blankr. could not record the session: {error}");
+            eprintln!("{} could not record the session: {error}", product().name);
         }
     }
 
@@ -988,7 +1074,7 @@ impl App {
         self.autosave.cancel();
         self.flush();
         if let Err(error) = self.workspace.borrow().save_session() {
-            eprintln!("Blankr. could not record the session: {error}");
+            eprintln!("{} could not record the session: {error}", product().name);
         }
     }
 
@@ -1062,6 +1148,7 @@ impl App {
                 }
             }
             Tool::Panel => helper::show_panel(&self.prefs),
+            Tool::Appearance => self.appearance_menu(),
             Tool::Info => self.info_menu(),
             note_tool => {
                 self.format(note_tool);
@@ -1074,21 +1161,41 @@ impl App {
         }
     }
 
+    /// The three themes, with the chosen one ticked.
+    fn appearance_menu(&self) {
+        let current = saved_look(&self.prefs).appearance;
+        let items: Vec<MenuItem> = (1..)
+            .zip(Appearance::ALL)
+            .map(|(id, choice)| MenuItem::Command {
+                id,
+                title: choice.title(),
+                checked: choice == current,
+                enabled: true,
+            })
+            .collect();
+        let chosen = popup_menu(self.window, self.side.menu_position(Tool::Appearance), &items);
+        if let Some((_, choice)) = (1..).zip(Appearance::ALL).find(|(id, _)| chosen == Some(*id)) {
+            self.choose_appearance(choice);
+        }
+    }
+
     /// Windows has no menu bar here, so the info button also holds the menu's commands.
     fn info_menu(&self) {
         let background = self.prefs.bool(keys::RUN_IN_BACKGROUND).unwrap_or(false);
         let about = |id, title| MenuItem::Command { id, title, checked: false, enabled: false };
+        let full_screen = self.full_screen.get().is_some();
         let chosen = popup_menu(
             self.window,
-            self.side.info_position(),
+            self.side.menu_position(Tool::Info),
             &[
                 MenuItem::new(1, "New Tab\tCtrl+T"),
                 MenuItem::new(2, "Open\u{2026}\tCtrl+O"),
+                MenuItem::Command { id: 5, title: "Full Screen\tF11", checked: full_screen, enabled: true },
                 MenuItem::Separator,
                 MenuItem::new(3, "Quick Notes && Clipboard"),
                 MenuItem::Command { id: 4, title: "Run in System Tray", checked: background, enabled: true },
                 MenuItem::Separator,
-                about(10, "Blankr."),
+                about(10, product().name),
                 about(11, "Sabiq Sabry"),
                 about(12, "novusian"),
                 about(13, "\u{00A9} 2026 novusian. All rights reserved."),
@@ -1099,6 +1206,7 @@ impl App {
             Some(2) => self.present_open_panel(),
             Some(3) => helper::show_panel(&self.prefs),
             Some(4) => helper::set_enabled(&self.prefs, !background),
+            Some(5) => self.toggle_full_screen(),
             _ => {}
         }
     }
@@ -1132,20 +1240,53 @@ impl App {
         self.refresh_side();
     }
 
-    /// Follows the system's light or dark choice and the glass setting.
-    pub fn apply_appearance(&self) {
-        set_glass_transparency(transparency(&self.prefs));
-        if system_dark() != dark() {
-            self.change_theme();
+    // Appearance
+
+    pub fn choose_appearance(&self, appearance: Appearance) {
+        self.change_look(Look { appearance, ..saved_look(&self.prefs) });
+    }
+
+    /// The glass is set in the panel; test builds can also set it here.
+    #[cfg(feature = "test-hooks")]
+    pub fn choose_transparency(&self, percent: u8) {
+        self.change_look(Look { transparency: percent.min(100), ..saved_look(&self.prefs) });
+    }
+
+    /// Saves a choice and shows it at once, here and in the panel.
+    fn change_look(&self, look: Look) {
+        save_look(&self.prefs, look);
+        self.show_look(look);
+        post("panel", messages::LOOK_FROM_EDITOR, &look.message());
+    }
+
+    /// The panel changed the theme or the glass.
+    pub fn look_received(&self, message: &str) {
+        let look = Look::parse(message).unwrap_or_else(|| saved_look(&self.prefs));
+        self.show_look(look);
+    }
+
+    /// Follows the system's light or dark choice and its transparency setting.
+    fn apply_appearance(&self) {
+        self.show_look(saved_look(&self.prefs));
+    }
+
+    fn show_look(&self, look: Look) {
+        if look.appearance.is_dark(system_dark()) != dark() {
+            // Taken back before the colors change under it.
+            self.flush();
         }
+        let switched = use_look(look);
+        // First the glass is put in place, which the views below ask about.
         self.layout();
+        if switched {
+            self.recolor();
+        }
+        self.preview.theme_changed();
         redraw_all(self.window);
     }
 
-    fn change_theme(&self) {
-        // Taken back before the colors change under it.
-        self.flush();
-        set_dark_mode(system_dark());
+    /// Puts the colors of the other theme on everything.
+    fn recolor(&self) {
         let (kind, content) = {
             let workspace = self.workspace.borrow();
             let tab = workspace.active();
@@ -1163,9 +1304,7 @@ impl App {
         }
         self.tabbar.theme_changed();
         self.side.theme_changed();
-        self.preview.theme_changed();
         self.refresh();
-        redraw_all(self.window);
     }
 
     // Zoom
@@ -1185,7 +1324,7 @@ impl App {
         let value = if zoom.reading != before.reading { zoom.reading } else { zoom.ui_scale };
         let scale = self.pixels();
         let width = client_size(self.window).0;
-        self.badge.flash(Zoom::percent(value), scale, width, (48.0 * scale) as i32);
+        self.badge.flash(Zoom::percent(value), scale, width, self.title_height() + (48.0 * scale) as i32);
     }
 
     pub fn zoom_step(&self, zoom_in: bool) {

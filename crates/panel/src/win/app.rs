@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use blankr_core::VERSION;
+use blankr_core::theme::{Appearance, Look};
 use blankr_core::tools::{Id, Note, Tool};
 use blankr_store::privacy::TextRules;
 use blankr_store::{Clipboard, Hotkey, Notes, Settings, Tab, now};
@@ -14,15 +15,16 @@ use blankr_ui::win::windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESS
 use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::{
-    Debounce, MenuItem, Modifiers, Prefs, WindowSpec, after, alert, beep, create_window, dark, data_directory, every,
-    focused, is_appearance_change, modifiers, observe, popup_menu, quit_loop, set_dark_mode, set_glass_transparency,
-    show, system_dark,
+    Debounce, MenuItem, Modifiers, Prefs, WindowSpec, after, alert, beep, create_window, data_directory, every,
+    focused, is_appearance_change, modifiers, observe, popup_menu, quit_loop, show, use_look,
 };
-use blankr_ui::{keys, messages};
+use blankr_ui::{keys, messages, product, save_look, saved_look};
 
 use super::clipboard::Monitor;
+use super::dismiss;
 use super::history::HistoryView;
 use super::hotkeys::{self, Problem};
+use super::monitor::MonitorView;
 use super::notes::NotesView;
 use super::other::OtherView;
 use super::settings::SettingsView;
@@ -41,15 +43,19 @@ const SHOW_NOTES_HOTKEY: i32 = 2;
 pub enum Page {
     Notes,
     Clipboard,
+    System,
     Other,
     Settings,
 }
+
+const PAGES: [Page; 5] = [Page::Notes, Page::Clipboard, Page::System, Page::Other, Page::Settings];
 
 impl Page {
     fn of(tab: Tab) -> Page {
         match tab {
             Tab::Notes => Page::Notes,
             Tab::Clipboard => Page::Clipboard,
+            Tab::System => Page::System,
             Tab::Other => Page::Other,
         }
     }
@@ -59,6 +65,7 @@ impl Page {
         match self {
             Page::Notes => Some(Tab::Notes),
             Page::Clipboard => Some(Tab::Clipboard),
+            Page::System => Some(Tab::System),
             Page::Other => Some(Tab::Other),
             Page::Settings => None,
         }
@@ -87,6 +94,7 @@ pub struct Ui {
     pub window: PanelWindow,
     pub notes: NotesView,
     pub history: HistoryView,
+    pub system: MonitorView,
     pub other: OtherView,
     pub settings: SettingsView,
 }
@@ -96,6 +104,7 @@ impl Ui {
         match page {
             Page::Notes => self.notes.view.hwnd,
             Page::Clipboard => self.history.view.hwnd,
+            Page::System => self.system.page.view.hwnd,
             Page::Other => self.other.page.view.hwnd,
             Page::Settings => self.settings.page.view.hwnd,
         }
@@ -105,11 +114,12 @@ impl Ui {
         self.window.layout();
         let scale = self.window.scale();
         let (x, y, width, height) = self.window.page_area();
-        for page in [Page::Notes, Page::Clipboard, Page::Other, Page::Settings] {
+        for page in PAGES {
             blankr_ui::win::move_window(self.page(page), x, y, width, height);
         }
         self.notes.layout(scale);
         self.history.layout(scale);
+        self.system.layout(scale);
         self.other.page.layout();
         self.settings.page.layout();
     }
@@ -145,15 +155,22 @@ fn report(what: &str, error: &blankr_store::Error) {
     alert(None, what, &format!("{error}\nNothing was changed or deleted."));
 }
 
+/// What the item that ends the program is called.
+pub fn quit_title() -> String {
+    let product = product();
+    if product.has_editor { format!("Quit {} Tray", product.name) } else { format!("Quit {}", product.name) }
+}
+
 fn programs_file() -> PathBuf {
     data_directory().join("Panel").join("programs.json")
 }
 
 fn create_hub() -> HWND {
+    let title = format!("{} tray", product().name);
     create_window(
         WindowSpec {
             class: "Blankr.Hub",
-            title: "Blankr. tray",
+            title: &title,
             // Never shown. A message-only window would miss the system's broadcasts.
             style: WS_OVERLAPPED,
             ex_style: WS_EX_TOOLWINDOW,
@@ -171,18 +188,19 @@ impl App {
         let notes = match Notes::open(&directory) {
             Ok(notes) => notes,
             Err(e) => {
-                report("Blankr. couldn't open your quick notes.", &e);
+                report(&format!("{} couldn't open your quick notes.", product().name), &e);
                 return None;
             }
         };
         let history = match Clipboard::open(&directory) {
             Ok(history) => history,
             Err(e) => {
-                report("Blankr. couldn't open the clipboard history.", &e);
+                report(&format!("{} couldn't open the clipboard history.", product().name), &e);
                 return None;
             }
         };
-        let settings = notes.settings().unwrap_or_default();
+        let settings =
+            notes.saved_settings().ok().flatten().unwrap_or_else(|| Settings::first(product().shifted_shortcuts));
         let page = Page::of(settings.tab);
         let programs =
             std::fs::read(programs_file()).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
@@ -210,8 +228,7 @@ impl App {
 
     pub fn start(&self, show: Option<String>) {
         self.prefs.set_string(keys::PANEL_VERSION, VERSION);
-        set_dark_mode(system_dark());
-        set_glass_transparency(self.transparency());
+        use_look(self.look());
         tray::add(self.hub, self.tray_tip(), 10);
         system::follow_foreground();
         // SAFETY: asking to hear when the screen locks, for this window.
@@ -226,6 +243,14 @@ impl App {
         });
         observe(messages::SHOW_PANEL, |tab| {
             super::with(|app| app.show_named(&tab));
+        });
+        observe(messages::LOOK_FROM_EDITOR, |message| {
+            super::with(|app| {
+                if let Some(look) = Look::parse(&message) {
+                    app.show_look(look);
+                    app.reload_colors();
+                }
+            });
         });
         observe(messages::QUIT_PANEL, |reason| {
             super::with(|app| {
@@ -254,7 +279,13 @@ impl App {
             });
             observe("testExitKeys", |held| tools::cleaning::test_exit_keys(held == "1"));
             observe("testGlass", |value| {
-                super::with(|app| app.choose_transparency(value.parse().unwrap_or(0)));
+                super::with(|app| {
+                    app.choose_transparency(value.parse().unwrap_or(0));
+                    app.refresh_settings();
+                });
+            });
+            observe("testTheme", |value| {
+                super::with(|app| app.choose_appearance(Appearance::from_key(&value)));
             });
         }
         if let Some(tab) = show {
@@ -301,10 +332,30 @@ impl App {
                 if matches!(wparam.0, WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT) {
                     tools::cleaning::finish();
                     tools::keep_awake::session_locked(true);
+                    // Nobody is looking.
+                    if let Some(ui) = self.ui.get() {
+                        ui.system.stop();
+                    }
                 } else if wparam.0 == WTS_SESSION_UNLOCK {
                     tools::keep_awake::session_locked(false);
+                    if self.page.get() == Page::System
+                        && let Some(ui) = self.ui.get()
+                        && ui.window.visible()
+                    {
+                        ui.system.start();
+                    }
                 }
                 Some(LRESULT(0))
+            }
+            // A mouse button, heard of only while the panel is open.
+            WM_INPUT => {
+                if !self.modal.get() && dismiss::clicked_elsewhere_in_tray(lparam, tray::position(self.hub)) {
+                    after(0.0, || {
+                        super::with(App::hide);
+                    });
+                }
+                // Windows tidies up after this message.
+                None
             }
             WM_POWERBROADCAST => {
                 if wparam.0 == PBT_APMSUSPEND as usize {
@@ -336,7 +387,7 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
-            _ if is_appearance_change(message, lparam) => {
+            _ if is_appearance_change(message, wparam, lparam) => {
                 after(0.0, || {
                     super::with(App::apply_appearance);
                 });
@@ -350,46 +401,62 @@ impl App {
         }
     }
 
-    /// How see-through both programs' windows are, from 0 (solid) to 100.
-    pub fn transparency(&self) -> u8 {
-        self.prefs.number(keys::GLASS_TRANSPARENCY).unwrap_or(0.0).clamp(0.0, 100.0) as u8
+    /// The chosen theme and glass, shared with the editor.
+    pub fn look(&self) -> Look {
+        saved_look(&self.prefs)
     }
 
-    /// Saves the choice and shows it at once, here and in the editor.
-    pub fn choose_transparency(&self, percent: u8) {
-        let percent = percent.min(100);
-        self.prefs.set_number(keys::GLASS_TRANSPARENCY, f64::from(percent));
-        set_glass_transparency(percent);
-        if let Some(ui) = self.ui.get() {
-            ui.window.apply_glass();
+    /// Saves a choice and shows it at once, here and in the editor.
+    fn change_look(&self, look: Look) {
+        save_look(&self.prefs, look);
+        self.show_look(look);
+        if product().has_editor {
+            blankr_ui::win::post("editor", messages::LOOK_FROM_PANEL, &look.message());
         }
-        blankr_ui::win::post("editor", messages::APPEARANCE_CHANGED, &percent.to_string());
     }
 
-    /// Follows the system's light or dark choice and the glass setting.
-    fn apply_appearance(&self) {
-        set_glass_transparency(self.transparency());
-        let changed = system_dark() != dark();
-        set_dark_mode(system_dark());
+    /// Changes only the glass, while the slider moves: the settings page stays put.
+    pub fn choose_transparency(&self, percent: u8) {
+        self.change_look(Look { transparency: percent.min(100), ..self.look() });
+    }
+
+    pub fn choose_appearance(&self, appearance: Appearance) {
+        self.change_look(Look { appearance, ..self.look() });
+        self.reload_colors();
+    }
+
+    /// Puts a theme and glass setting on the panel.
+    fn show_look(&self, look: Look) {
+        let theme_changed = use_look(look);
         let Some(ui) = self.ui.get() else { return };
         ui.window.theme_changed();
-        if changed {
+        if theme_changed {
             ui.notes.apply_colors();
             ui.history.apply_colors();
         }
-        // Rebuilt for new colors, and so the settings page can say what Windows allows.
-        if ui.window.visible() {
+    }
+
+    /// Rebuilds the page in view, for new colors and so that settings can say what
+    /// Windows allows.
+    fn reload_colors(&self) {
+        if self.ui.get().is_some_and(|ui| ui.window.visible()) {
             self.load_page(self.page.get(), false);
         }
+    }
+
+    /// Follows the system's light or dark choice and its transparency setting.
+    fn apply_appearance(&self) {
+        self.show_look(self.look());
+        self.reload_colors();
     }
 
     fn housekeeping(&self) {
         let settings = self.settings();
         if let Err(e) = self.history.borrow().trim(&settings, now()) {
-            eprintln!("Blankr: trimming history failed: {e}");
+            eprintln!("{}: trimming history failed: {e}", product().name);
         }
         if let Err(e) = self.notes.back_up_if_due() {
-            eprintln!("Blankr: backing up notes failed: {e}");
+            eprintln!("{}: backing up notes failed: {e}", product().name);
         }
         self.refresh_history();
     }
@@ -409,7 +476,7 @@ impl App {
         if self.settings().clear_on_quit
             && let Err(e) = self.history.borrow().clear(false)
         {
-            eprintln!("Blankr: clearing history failed: {e}");
+            eprintln!("{}: clearing history failed: {e}", product().name);
         }
         tray::remove(self.hub);
     }
@@ -447,7 +514,7 @@ impl App {
             return;
         }
         if let Err(e) = self.notes.save_settings(&after_change) {
-            eprintln!("Blankr: saving settings failed: {e}");
+            eprintln!("{}: saving settings failed: {e}", product().name);
         }
         *self.rules.borrow_mut() = TextRules::new(&after_change);
         *self.settings.borrow_mut() = after_change.clone();
@@ -515,7 +582,7 @@ impl App {
             .map_err(std::io::Error::other)
             .and_then(|data| std::fs::write(programs_file(), data));
         if let Err(e) = saved {
-            eprintln!("Blankr: saving the program list failed: {e}");
+            eprintln!("{}: saving the program list failed: {e}", product().name);
         }
     }
 
@@ -568,7 +635,7 @@ impl App {
         match added {
             Ok(Some(_)) => self.show_new_copy(),
             Ok(None) => {}
-            Err(e) => eprintln!("Blankr: recording a copy failed: {e}"),
+            Err(e) => eprintln!("{}: recording a copy failed: {e}", product().name),
         }
     }
 
@@ -621,7 +688,7 @@ impl App {
 
     pub fn delete_item(&self, id: i64) {
         if let Err(e) = self.history.borrow().delete(id) {
-            eprintln!("Blankr: deleting failed: {e}");
+            eprintln!("{}: deleting failed: {e}", product().name);
         }
         self.refresh_history();
     }
@@ -636,7 +703,7 @@ impl App {
 
     pub fn clear_history(&self, everything: bool) {
         if let Err(e) = self.history.borrow().clear(everything) {
-            eprintln!("Blankr: clearing history failed: {e}");
+            eprintln!("{}: clearing history failed: {e}", product().name);
         }
         self.refresh_history();
     }
@@ -771,13 +838,13 @@ impl App {
     fn tray_tip(&self) -> String {
         let settings = self.settings();
         let paused = settings.clipboard_enabled && settings.paused;
+        let name = product().name;
         match (self.tool_on(Id::KeepAwake), paused) {
-            (true, true) => "Blankr. \u{2014} Keep Awake on, clipboard recording paused",
-            (true, false) => "Blankr. \u{2014} Keep Awake is on",
-            (false, true) => "Blankr. \u{2014} clipboard recording paused",
-            (false, false) => "Blankr. quick notes, clipboard and utilities",
+            (true, true) => format!("{name} \u{2014} Keep Awake on, clipboard recording paused"),
+            (true, false) => format!("{name} \u{2014} Keep Awake is on"),
+            (false, true) => format!("{name} \u{2014} clipboard recording paused"),
+            (false, false) => format!("{name} \u{2014} quick notes, clipboard and utilities"),
         }
-        .to_owned()
     }
 
     fn tray_clicked(&self) {
@@ -791,7 +858,12 @@ impl App {
     fn tray_menu(&self, at: POINT) {
         let settings = self.settings();
         let check = |id, title, checked| MenuItem::Command { id, title, checked, enabled: true };
-        let mut items = vec![MenuItem::new(1, "Open Blankr."), MenuItem::new(2, "New Quick Note")];
+        let (open, quit) = (format!("Open {}", product().name), quit_title());
+        let mut items = Vec::new();
+        if product().has_editor {
+            items.push(MenuItem::new(1, &open));
+        }
+        items.push(MenuItem::new(2, "New Quick Note"));
         if settings.clipboard_enabled {
             items.push(check(3, "Pause Clipboard Recording", settings.paused));
         }
@@ -802,7 +874,7 @@ impl App {
             MenuItem::Separator,
             MenuItem::new(6, "Settings\u{2026}"),
             MenuItem::Separator,
-            MenuItem::new(7, "Quit Blankr. Tray"),
+            MenuItem::new(7, &quit),
         ]);
         match popup_menu(self.hub, at, &items) {
             Some(1) => self.open_editor(),
@@ -839,11 +911,12 @@ impl App {
             let ui = Ui {
                 notes: NotesView::new(parent),
                 history: HistoryView::new(parent),
+                system: MonitorView::new(parent),
                 other: OtherView::new(parent),
                 settings: SettingsView::new(parent),
                 window,
             };
-            for page in [Page::Notes, Page::Clipboard, Page::Other, Page::Settings] {
+            for page in PAGES {
                 show(ui.page(page), false);
             }
             ui
@@ -856,6 +929,7 @@ impl App {
         let page = match tab {
             "notes" => Page::Notes,
             "clipboard" => Page::Clipboard,
+            "system" => Page::System,
             "other" => Page::Other,
             "settings" => Page::Settings,
             _ => self.page.get(),
@@ -872,6 +946,7 @@ impl App {
             ui.layout();
         }
         ui.window.show();
+        dismiss::watch(self.hub, true);
         self.load_page(page, !was_visible);
     }
 
@@ -893,13 +968,18 @@ impl App {
             if previous == Page::Notes {
                 self.flush();
             }
+            if previous == Page::System
+                && let Some(ui) = self.ui.get()
+            {
+                ui.system.stop();
+            }
         }
         if let Some(tab) = page.tab() {
             self.change_settings(|s| s.tab = tab);
         }
         let ui = self.ui();
         ui.window.show_page(page);
-        for other in [Page::Notes, Page::Clipboard, Page::Other, Page::Settings] {
+        for other in PAGES {
             show(ui.page(other), other == page);
         }
     }
@@ -916,8 +996,19 @@ impl App {
                 ui.history.refresh(self);
                 ui.history.focus();
             }
+            Page::System => ui.system.start(),
             Page::Other => ui.other.rebuild(self, ui.window.scale()),
             Page::Settings => ui.settings.rebuild(self, ui.window.scale()),
+        }
+    }
+
+    /// A reading for the System tab, if it is still in view.
+    pub fn read_system(&self) {
+        if self.page.get() == Page::System
+            && let Some(ui) = self.ui.get()
+            && ui.window.visible()
+        {
+            ui.system.read_if_running();
         }
     }
 
@@ -942,14 +1033,16 @@ impl App {
         self.stop_recording();
         ui.notes.flush(&self.notes);
         ui.window.hide();
+        dismiss::watch(self.hub, false);
+        ui.system.stop();
         // A day's backup, taken while nobody is typing.
         let _ = self.notes.back_up_if_due();
         // The list is reloaded next time; no need to keep copies of it in memory.
         ui.history.release();
     }
 
-    /// The panel stays open when you switch to something else; only what you typed is
-    /// written out straight away.
+    /// The panel stays open when you switch to something else (only another icon by the
+    /// clock closes it); what you typed is written out straight away.
     pub fn resigned_key(&self) {
         self.stop_recording();
         self.flush();
@@ -1063,7 +1156,7 @@ impl App {
                             self.choose(id, Choice::Standard);
                         }
                     }
-                    Page::Other | Page::Settings => {}
+                    Page::System | Page::Other | Page::Settings => {}
                 }
                 return true;
             }

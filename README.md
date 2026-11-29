@@ -1,8 +1,8 @@
-# Blankr.
+# blankr.
 
 A minimal notes app for **macOS** and **Windows**: open it, write, close. Nothing else in the way. Written in Rust, using each system's own controls.
 
-[![Blankr. launch video: type a note, close it and it's already on your Desktop; the formatting panel, code and Markdown viewing, and dark mode](docs/media/blankr-launch.gif)](docs/media/blankr-launch.mp4)
+[![blankr. launch video: type a note, close it and it's already on your Desktop; the formatting panel, code and Markdown viewing, and dark mode](docs/media/blankr-launch.gif)](docs/media/blankr-launch.mp4)
 
 <sub>▶ The 25-second launch video, playing silently above. [Watch it with sound (MP4)](docs/media/blankr-launch.mp4).</sub>
 
@@ -10,11 +10,13 @@ A minimal notes app for **macOS** and **Windows**: open it, write, close. Nothin
 
 | | |
 |---|---|
-| macOS 13 or later (Apple silicon and Intel) | [Blankr-macOS.dmg](https://github.com/sabiqsabry/blankr/releases/latest/download/Blankr-macOS.dmg) |
-| Windows 10 or 11 (64-bit) | [Blankr-Windows-Setup.exe](https://github.com/sabiqsabry/blankr/releases/latest/download/Blankr-Windows-Setup.exe) |
+| macOS 13 or later (Apple silicon and Intel) | [blankr-macOS.dmg](https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-macOS.dmg) |
+| Windows 10 or 11 (64-bit) | [blankr-Windows-Setup.exe](https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-Windows-Setup.exe) |
 | Product page | [sabiq.dev/products](https://sabiq.dev/products) |
 
 One download holds everything: the editor and the menu bar / system tray panel.
+
+Want only the panel? It is also an app of its own, **buddi**, with the same features and its own releases.
 
 **First launch.** The builds are not signed with a paid developer certificate, so both systems warn once.
 
@@ -22,6 +24,8 @@ One download holds everything: the editor and the menu bar / system tray panel.
 - Windows: in the blue SmartScreen box click **More info → Run anyway**.
 
 ## The editor
+
+It opens as a compact, roughly square window that you can resize, maximize or take full screen, and it remembers where you left it.
 
 - **Tabs** for several documents at once, restored the next time you open the app. Double-click a tab to rename it.
 - **Auto-save.** Closing a tab or quitting saves it: back to the file it came from, or to your Desktop as `<title>.txt` (`.rtf` if it has formatting). Existing files are never overwritten.
@@ -35,13 +39,16 @@ Shortcuts use ⌘ on macOS and Ctrl on Windows.
 
 ## The panel
 
-An icon in the macOS menu bar or the Windows system tray opens a small panel. It stays open while you work in other windows, until you click the icon again (or press Esc). Switch it on from the editor's side panel; it can start when you sign in.
+An icon in the macOS menu bar or the Windows system tray opens a small panel. It stays open while you work in other windows, and closes when you click the icon again, press Esc, or click another menu bar or tray item. Switch it on from the editor's side panel; it can start when you sign in.
 
 | Tab | What it does |
 |---|---|
 | **Quick Notes** | Notes that save as you type. |
-| **Clipboard** | Searchable history of text, images and files, with pins, limits, and excluded apps. Off until you turn it on. |
+| **Clipboard History** | Searchable history of text, images and files, with pins, limits, and excluded apps. Off until you turn it on. |
+| **System Monitor** | Processor, memory, network, storage, graphics, battery, temperature and system details, with gauges and live charts. It reads the computer only while you are looking. |
 | **Other** | **Keep Awake** stops the screen turning off and the computer sleeping on its own. **Cleaning Mode** switches the keyboard (and optionally the pointer) off for up to five minutes while you wipe them. |
+
+Computers differ in what they report; the monitor says **Not available** rather than guess. macOS has no public interface for temperatures, and many Windows PCs report none without extra drivers.
 
 | Default shortcut | macOS | Windows |
 |---|---|---|
@@ -54,22 +61,22 @@ In clipboard history: arrows to move, Return to copy, ⌥Return / Alt+Enter to p
 
 ## Appearance
 
-The editor and the panel follow your system's light or dark setting, and change with it straight away. Solid, they are pure white or pure black.
+Choose **System**, **Light** or **Dark** from the editor's side panel (or the View menu on macOS) or in the panel's settings. The editor and panel change together, at once, and remember the choice.
 
-The **Glass** slider in the panel's settings makes both see-through, tinted white in light and black in dark. 0% is solid. The tint never goes away completely, and stays denser behind text, so it remains readable.
+The **Glass** slider in the panel's settings sets how much shows through the whole of both windows, tinted white in light and black in dark. 0% is solid pure white or black; the default is 60%. The tint never goes away completely, so text stays readable.
 
 | System | What you see |
 |---|---|
-| macOS 26 and later | Apple's Liquid Glass behind the whole window |
-| macOS 13 to 15 | A frosted blur behind the whole window |
-| Windows 11, 22H2 and later | Windows' frosted material behind the title bar, tabs and toolbars; text areas stay solid |
+| macOS 26 and later | Apple's Liquid Glass |
+| macOS 13 to 15 | A frosted blur |
+| Windows 11, 22H2 and later | Windows' frosted material |
 | Windows 10 and earlier Windows 11 | Solid |
 
 Windows stay solid while **Reduce transparency** (macOS) is on, or while **Transparency effects** are off or high contrast is on (Windows).
 
 ## Privacy
 
-Everything stays on your computer. Blankr. makes no network connections of its own; a Markdown preview may load images the document links to. Clipboard history skips copies that apps mark as private, password managers, and text that looks like a password or access key. That last check is a safety net and cannot catch everything. History is stored unencrypted in your user folder, readable only by your account.
+Everything stays on your computer. blankr. makes no network connections of its own; a Markdown preview may load images the document links to. Clipboard history skips copies that apps mark as private, password managers, and text that looks like a password or access key. That last check is a safety net and cannot catch everything. History is stored unencrypted in your user folder, readable only by your account.
 
 | Data | macOS | Windows |
 |---|---|---|
@@ -92,12 +99,12 @@ You need [Rust](https://rustup.rs) 1.90 or later.
 
 ```bash
 # macOS (needs Xcode's command line tools and actool)
-scripts/build-macos.sh --universal --dmg      # dist/Blankr-<version>-macOS.dmg
+scripts/build-macos.sh --universal --dmg      # dist/blankr-<version>-macOS.dmg
 ```
 
 ```powershell
 # Windows (needs the Visual Studio C++ build tools and NSIS)
-pwsh scripts/build-windows.ps1                # dist\Blankr-<version>-Windows-Setup.exe
+pwsh scripts/build-windows.ps1                # dist\blankr-<version>-Windows-Setup.exe
 ```
 
 Checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`.
@@ -110,4 +117,4 @@ See [how the code is organised](docs/architecture.md), [what is tested](docs/par
 
 ## License and credits
 
-**Blankr.** by [Sabiq Sabry](https://sabiq.dev) / novusian. Open-source libraries it includes are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+**blankr.** by [Sabiq Sabry](https://sabiq.dev) / novusian. Open-source libraries it includes are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,5 +1,5 @@
-//! The tool strip on the right: note tools or viewer tools, with the panel shortcut and
-//! info button pinned to the bottom.
+//! The tool strip on the right: note tools or viewer tools, with the panel shortcut, the
+//! theme and the info button pinned to the bottom. Tools that don't fit above them scroll.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -11,8 +11,8 @@ use blankr_ui::win::richedit::Format;
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL;
 use blankr_ui::win::{
-    Align, Button, ButtonState, Canvas, Font, Surface, blend, client_size, destroy, frame_fill, icon_font, ink,
-    invalidate, move_window, redraw_all, themed, tooltip, window_rect,
+    Align, Button, ButtonState, Canvas, Font, Surface, client_size, destroy, icon_font, ink, invalidate, move_window,
+    redraw_all, themed, tooltip, window_fill, window_rect,
 };
 
 /// A command a tool button runs.
@@ -38,6 +38,7 @@ pub enum Tool {
     ResetReading,
     Wrap,
     Panel,
+    Appearance,
     Info,
 }
 
@@ -97,11 +98,16 @@ struct State {
     dividers: RefCell<Vec<i32>>,
     size_at: Cell<Option<i32>>,
     scroll: Cell<i32>,
-    height: Cell<i32>,
+    /// Whether some tools are out of sight.
+    overflows: Cell<bool>,
+    /// The window of the strip that holds the tools.
+    strip: Cell<isize>,
 }
 
 pub struct SidePanel {
     pub view: Surface,
+    /// Holds the tools, and cuts them off above the footer.
+    strip: Surface,
     state: Rc<State>,
     shape: Cell<Option<Shape>>,
 }
@@ -134,7 +140,9 @@ fn appearance(tool: Tool, model: &Model) -> (&'static str, bool, &'static str) {
         ResetReading => ("", false, "Text size \u{2014} click for actual size (Ctrl+0)"),
         Wrap => ("\u{E751}", model.wraps, "Wrap long lines"),
         Panel => ("\u{E77F}", false, "Quick Notes & Clipboard"),
-        Info => ("\u{E946}", false, "About Blankr."),
+        // Drawn by hand: neither symbol font has a half-filled circle.
+        Appearance => ("", false, "Appearance: System, Light or Dark"),
+        Info => ("\u{E946}", false, "About blankr."),
     }
 }
 
@@ -149,7 +157,7 @@ fn disabled(tool: Tool, model: &Model) -> bool {
 fn paint(canvas: &Canvas, tool: Tool, model: &Model, button: ButtonState) {
     let scale = model.scale;
     let bounds = canvas.bounds();
-    canvas.fill(bounds, frame_fill());
+    canvas.fill(bounds, window_fill());
     let (glyph, active, _) = appearance(tool, model);
     let accent = themed(ACCENT);
     if tool == Tool::CopyLineBreaks {
@@ -194,8 +202,25 @@ fn paint(canvas: &Canvas, tool: Tool, model: &Model, button: ButtonState) {
             let font = if active { Font::semibold(13.0 * scale) } else { Font::ui(13.0 * scale) };
             canvas.text(glyph, bounds, &font, tint, Align::Center);
         }
+        Tool::Appearance => half_circle(canvas, scale, tint),
         _ => canvas.text(glyph, bounds, &icon_font(13.0 * scale), tint, Align::Center),
     }
+}
+
+/// A circle with its left half filled: light and dark.
+fn half_circle(canvas: &Canvas, scale: f64, tint: Rgba) {
+    let center = (f64::from(canvas.width) / 2.0, f64::from(canvas.height) / 2.0);
+    let radius = 6.0 * scale;
+    canvas.arc(center, radius, 1.2 * scale, 1.0, tint);
+    const STEPS: u32 = 24;
+    // From the top, round the left side, to the bottom.
+    let half: Vec<(f64, f64)> = (0..=STEPS)
+        .map(|step| {
+            let angle = std::f64::consts::PI * f64::from(step) / f64::from(STEPS);
+            (center.0 - radius * angle.sin(), center.1 - radius * angle.cos())
+        })
+        .collect();
+    canvas.polygon(&half, tint);
 }
 
 impl SidePanel {
@@ -207,32 +232,23 @@ impl SidePanel {
             dividers: RefCell::default(),
             size_at: Cell::new(None),
             scroll: Cell::new(0),
-            height: Cell::new(0),
+            overflows: Cell::new(false),
+            strip: Cell::new(0),
         });
         let painted = state.clone();
         let wheel = state.clone();
         let view = Surface::new(
             parent,
             move |canvas| {
-                let chrome = frame_fill();
-                canvas.fill(canvas.bounds(), chrome);
-                let line = blend(themed(SEPARATOR), chrome);
-                canvas.fill(RECT { right: 1, ..canvas.bounds() }, line);
+                canvas.fill(canvas.bounds(), window_fill());
+                canvas.fill(RECT { right: 1, ..canvas.bounds() }, themed(SEPARATOR));
                 let Some(model) = painted.model.get() else { return };
-                let scale = model.scale;
-                let scroll = painted.scroll.get();
-                let width = canvas.width;
-                for &y in painted.dividers.borrow().iter() {
-                    let half = (12.0 * scale).round() as i32;
-                    let top = y - scroll;
-                    canvas.fill(RECT { left: width / 2 - half, top, right: width / 2 + half, bottom: top + 1 }, line);
-                }
-                if let Some(y) = painted.size_at.get() {
-                    let top = y - scroll;
-                    let area = RECT { left: 0, top, right: width, bottom: top + (13.0 * scale).round() as i32 };
-                    let text = format!("{}", model.selection.format.size as i64);
-                    let color = ink(themed(TERTIARY_TEXT));
-                    canvas.text(&text, area, &Font::mono(10.0 * scale), color, Align::Center);
+                // A line over the footer shows that there is more to scroll to.
+                if painted.overflows.get() {
+                    let half = (12.0 * model.scale).round() as i32;
+                    let (width, top) = (canvas.width, canvas.height - footer_height(model.scale));
+                    let line = RECT { left: width / 2 - half, top, right: width / 2 + half, bottom: top + 1 };
+                    canvas.fill(line, themed(SEPARATOR));
                 }
             },
             move |hwnd, message, wparam: WPARAM, _| {
@@ -245,7 +261,35 @@ impl SidePanel {
                 Some(LRESULT(0))
             },
         );
-        SidePanel { view, state, shape: Cell::new(None) }
+        // Wheel turns over the tools pass up to the view above.
+        let painted = state.clone();
+        let strip = Surface::new(
+            view.hwnd,
+            move |canvas| {
+                canvas.fill(canvas.bounds(), window_fill());
+                canvas.fill(RECT { right: 1, ..canvas.bounds() }, themed(SEPARATOR));
+                let Some(model) = painted.model.get() else { return };
+                let scale = model.scale;
+                let scroll = painted.scroll.get();
+                let width = canvas.width;
+                for &y in painted.dividers.borrow().iter() {
+                    let half = (12.0 * scale).round() as i32;
+                    let top = y - scroll;
+                    let line = RECT { left: width / 2 - half, top, right: width / 2 + half, bottom: top + 1 };
+                    canvas.fill(line, themed(SEPARATOR));
+                }
+                if let Some(y) = painted.size_at.get() {
+                    let top = y - scroll;
+                    let area = RECT { left: 0, top, right: width, bottom: top + (13.0 * scale).round() as i32 };
+                    let text = format!("{}", model.selection.format.size as i64);
+                    let color = ink(themed(TERTIARY_TEXT));
+                    canvas.text(&text, area, &Font::mono(10.0 * scale), color, Align::Center);
+                }
+            },
+            |_, _, _, _| None,
+        );
+        state.strip.set(strip.hwnd.0 as isize);
+        SidePanel { view, strip, state, shape: Cell::new(None) }
     }
 
     pub fn width(scale: f64) -> f64 {
@@ -266,11 +310,11 @@ impl SidePanel {
         self.layout();
     }
 
-    fn button(&self, tool: Tool, model: &Model) -> Button {
+    fn button(&self, parent: HWND, tool: Tool, model: &Model) -> Button {
         let state = self.state.clone();
         let (_, _, help) = appearance(tool, model);
         let name = help.split(" (").next().unwrap_or(help);
-        let button = Button::new(self.view.hwnd, name, move |canvas, pressed| {
+        let button = Button::new(parent, name, move |canvas, pressed| {
             if let Some(model) = state.model.get() {
                 paint(canvas, tool, &model, pressed);
             }
@@ -317,12 +361,13 @@ impl SidePanel {
                 tools.push(Element::Size);
             }
             tools.push(match item {
-                Some(tool) => Element::Button(tool, self.button(tool, model)),
+                Some(tool) => Element::Button(tool, self.button(self.strip.hwnd, tool, model)),
                 None => Element::Divider,
             });
         }
         *self.state.tools.borrow_mut() = tools;
-        let footer = [Panel, Info].into_iter().map(|t| (t, self.button(t, model))).collect();
+        let footer =
+            [Panel, Appearance, Info].into_iter().map(|t| (t, self.button(self.view.hwnd, t, model))).collect();
         *self.state.footer.borrow_mut() = footer;
     }
 
@@ -347,9 +392,9 @@ impl SidePanel {
         place(&self.state, self.view.hwnd);
     }
 
-    /// Where the info menu opens: just left of its button.
-    pub fn info_position(&self) -> POINT {
-        let button = self.state.footer.borrow().iter().find(|(t, _)| *t == Tool::Info).map(|(_, b)| *b);
+    /// Where a footer button's menu opens: at the button.
+    pub fn menu_position(&self, tool: Tool) -> POINT {
+        let button = self.state.footer.borrow().iter().find(|(t, _)| *t == tool).map(|(_, b)| *b);
         let area = button.map_or_else(|| window_rect(self.view.hwnd), |b| window_rect(b.hwnd));
         POINT { x: area.left, y: area.top }
     }
@@ -359,8 +404,15 @@ impl SidePanel {
     }
 }
 
-/// Tools stack from the top; the footer sits at the bottom, or below the tools when the
-/// window is too short for both, in which case the strip scrolls.
+/// How much of the bottom the footer takes: three buttons, 10, 4 + 10 apart, then 12,
+/// with 6 above the first.
+fn footer_height(scale: f64) -> i32 {
+    let px = |v: f64| (v * scale).round() as i32;
+    px(6.0) + px(28.0) * 3 + px(10.0) * 2 + px(4.0) + px(12.0)
+}
+
+/// Tools stack from the top and scroll when they don't fit; the footer stays at the
+/// bottom.
 fn place(state: &State, view: HWND) {
     let Some(model) = state.model.get() else { return };
     let scale = model.scale;
@@ -399,22 +451,25 @@ fn place(state: &State, view: HWND) {
         };
         y += height + spacing;
     }
-    // Panel, 4 + 10, info, 12.
-    let footer_height = side * 2 + spacing + px(4.0) + px(12.0);
-    let height = available.max(y + footer_height);
-    state.height.set(height);
-    state.scroll.set(state.scroll.get().clamp(0, height - available));
+    let above = (available - footer_height(scale)).max(0);
+    let overflows = y > above;
+    state.overflows.set(overflows);
+    state.scroll.set(state.scroll.get().clamp(0, (y - above).max(0)));
     let scroll = state.scroll.get();
-    let mut y = height - footer_height;
-    for (index, (_, button)) in footer.iter().enumerate() {
-        spots.push((*button, centered(side), y, side, side));
-        y += side + spacing + if index == 0 { px(4.0) } else { 0 };
-    }
     *state.dividers.borrow_mut() = dividers;
     state.size_at.set(size_at);
+    let strip = HWND(state.strip.get() as *mut _);
+    move_window(strip, 0, 0, width, above);
+    invalidate(strip);
     for (button, x, y, w, h) in spots {
         move_window(button.hwnd, x, y - scroll, w, h);
         invalidate(button.hwnd);
+    }
+    let mut y = available - footer_height(scale) + px(6.0);
+    for (index, (_, button)) in footer.iter().enumerate() {
+        move_window(button.hwnd, centered(side), y, side, side);
+        invalidate(button.hwnd);
+        y += side + spacing + if index == 1 { px(4.0) } else { 0 };
     }
     invalidate(view);
 }

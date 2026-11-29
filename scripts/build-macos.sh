@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Blankr.app (and, with --dmg, the disk image) into dist/.
+# Builds blankr.app (and, with --dmg, the disk image) into dist/.
 #
 #   scripts/build-macos.sh                 this Mac's processor only (fast)
 #   scripts/build-macos.sh --universal     Apple silicon and Intel
@@ -27,7 +27,7 @@ BUNDLE_ID="${BLANKR_BUNDLE_ID:-com.blankr.app}"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 DIST="$ROOT/dist"
-APP="$DIST/Blankr.app"
+APP="$DIST/blankr.app"
 
 if [[ $UNIVERSAL == 1 ]]; then
   TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
@@ -58,9 +58,12 @@ plist() {
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-combine blankr "$APP/Contents/MacOS/Blankr"
+combine blankr "$APP/Contents/MacOS/blankr"
 plist packaging/macos/Info.plist "$BUNDLE_ID" "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+# The name the Finder, Dock and Spotlight show, full stop included.
+mkdir -p "$APP/Contents/Resources/en.lproj"
+cp packaging/macos/InfoPlist.strings "$APP/Contents/Resources/en.lproj/"
 xcrun actool assets/macos/Assets.xcassets --compile "$APP/Contents/Resources" --platform macosx \
   --minimum-deployment-target "$MACOSX_DEPLOYMENT_TARGET" --app-icon AppIcon \
   --output-partial-info-plist "$TARGET_DIR/icon.plist" > /dev/null
@@ -68,9 +71,9 @@ xcrun actool assets/macos/Assets.xcassets --compile "$APP/Contents/Resources" --
 
 # The menu bar helper lives inside the app, where macOS looks for login items.
 if [[ -f packaging/macos/Panel-Info.plist ]]; then
-  HELPER="$APP/Contents/Library/LoginItems/BlankrPanel.app"
+  HELPER="$APP/Contents/Library/LoginItems/blankr. panel.app"
   mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Resources"
-  combine blankr-panel "$HELPER/Contents/MacOS/BlankrPanel"
+  combine blankr-panel "$HELPER/Contents/MacOS/blankr-panel"
   plist packaging/macos/Panel-Info.plist "$BUNDLE_ID.panel" "$HELPER/Contents/Info.plist"
   cp "$APP/Contents/Resources/AppIcon.icns" "$HELPER/Contents/Resources/"
   codesign --force --sign - --timestamp=none "$HELPER"
@@ -82,11 +85,11 @@ echo "Built $APP ($VERSION)"
 if [[ $DMG == 1 ]]; then
   STAGE="$(mktemp -d)"
   trap 'rm -rf "$STAGE"' EXIT
-  ditto "$APP" "$STAGE/Blankr.app"
+  ditto "$APP" "$STAGE/blankr.app"
   ln -s /Applications "$STAGE/Applications"
-  IMAGE="$DIST/Blankr-$VERSION-macOS.dmg"
+  IMAGE="$DIST/blankr-$VERSION-macOS.dmg"
   rm -f "$IMAGE"
-  hdiutil create -quiet -volname "Blankr." -srcfolder "$STAGE" -ov -format UDZO -imagekey zlib-level=9 "$IMAGE"
-  cp "$IMAGE" "$DIST/Blankr-macOS.dmg"
+  hdiutil create -quiet -volname "blankr." -srcfolder "$STAGE" -ov -format UDZO -imagekey zlib-level=9 "$IMAGE"
+  cp "$IMAGE" "$DIST/blankr-macOS.dmg"
   ls -lh "$IMAGE"
 fi

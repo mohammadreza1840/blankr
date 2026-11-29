@@ -4,12 +4,12 @@
 use std::path::PathBuf;
 
 use blankr_core::VERSION;
-use blankr_ui::mac::{Prefs, after, editor_id, ns, post};
+use blankr_ui::mac::{Prefs, after, app_id, ns, post};
 use blankr_ui::{PANEL_SUFFIX, keys, messages};
 use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
 use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSURL};
 
-const BUNDLE: &str = "Contents/Library/LoginItems/BlankrPanel.app";
+const BUNDLE: &str = "Contents/Library/LoginItems/blankr. panel.app";
 
 /// Environment settings that automated tests rely on; none in a release build.
 const TEST_SETUP: &[&str] = if cfg!(feature = "test-hooks") {
@@ -24,7 +24,7 @@ fn bundle() -> Option<PathBuf> {
 }
 
 fn running() -> bool {
-    let id = ns(&format!("{}{PANEL_SUFFIX}", editor_id()));
+    let id = ns(&format!("{}{PANEL_SUFFIX}", app_id()));
     NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).count() > 0
 }
 

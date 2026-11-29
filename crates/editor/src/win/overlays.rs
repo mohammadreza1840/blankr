@@ -8,7 +8,8 @@ use blankr_ui::win::windows::Win32::Foundation::{HWND, RECT};
 use blankr_ui::win::windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos};
 use blankr_ui::win::{
-    Align, Debounce, Font, Surface, blend, frame_fill, ink, invalidate, show, text_width, themed, tooltip,
+    Align, Debounce, Font, Layer, Surface, blend, ink, invalidate, set_layer, show, text_width, themed, tooltip,
+    window_fill,
 };
 
 #[derive(Default)]
@@ -30,9 +31,8 @@ impl StatusBar {
         let view = Surface::new(
             parent,
             move |canvas| {
-                let chrome = frame_fill();
-                canvas.fill(canvas.bounds(), chrome);
-                canvas.fill(RECT { bottom: 1, ..canvas.bounds() }, blend(themed(SEPARATOR), chrome));
+                canvas.fill(canvas.bounds(), window_fill());
+                canvas.fill(RECT { bottom: 1, ..canvas.bounds() }, themed(SEPARATOR));
                 let scale = painted.scale.get();
                 let font = Font::ui(10.5 * scale);
                 let padding = (12.0 * scale) as i32;
@@ -85,10 +85,13 @@ impl ZoomBadge {
                 let background = blend(themed(SEPARATOR), themed(EDITOR_BG));
                 canvas.fill(canvas.bounds(), background);
                 let font = Font::semibold(12.0 * sized.get());
-                canvas.text(&painted.borrow(), canvas.bounds(), &font, themed(TEXT), Align::Center);
+                canvas.text(&painted.borrow(), canvas.bounds(), &font, ink(themed(TEXT)), Align::Center);
             },
             |_, _, _, _| None,
         );
+        // On glass the text under it has a layer of its own; the badge needs one to be
+        // drawn above that.
+        set_layer(view.hwnd, Layer::Solid);
         show(view.hwnd, false);
         ZoomBadge { view, text, scale, hide: Debounce::default() }
     }

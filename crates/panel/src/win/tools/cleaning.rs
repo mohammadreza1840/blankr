@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use blankr_core::theme::{ACCENT, Rgba, rgb};
 use blankr_core::tools::cleaning::{Keys, Session, countdown};
 use blankr_core::tools::{Choices, Id, Note, Tool};
+use blankr_ui::product;
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, PROPERTYKEY, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use blankr_ui::win::windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -205,7 +206,7 @@ fn cover(area: RECT, locks_pointer: bool) -> Cover {
     let window = create_window(
         WindowSpec {
             class: "Blankr.Cleaning",
-            title: "Blankr. Cleaning Mode",
+            title: &format!("{} Cleaning Mode", product().name),
             style: WS_POPUP | WS_CLIPCHILDREN,
             ex_style: WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             frame: area,
@@ -362,7 +363,7 @@ impl Tool for Cleaning {
             covers,
             tick: every(TICK, tick),
             shown: (0, 0),
-            _awake: Awake::display("Blankr. Cleaning Mode"),
+            _awake: Awake::display(&format!("{} Cleaning Mode", product().name)),
         };
         ACTIVE.with(|a| *a.borrow_mut() = Some(active));
         watchdog(seconds);

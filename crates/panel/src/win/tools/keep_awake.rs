@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 
 use blankr_core::tools::{Choices, Id, Note, Tool};
+use blankr_ui::product;
 use blankr_ui::win::windows::Win32::Foundation::{CloseHandle, HANDLE};
 use blankr_ui::win::windows::Win32::System::Power::{
     ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired,
@@ -90,7 +91,7 @@ impl Tool for KeepAwake {
         if self.is_on() {
             return Ok(());
         }
-        let awake = Awake::display("Blankr. Keep Awake")
+        let awake = Awake::display(&format!("{} Keep Awake", product().name))
             .ok_or_else(|| Note::new("Windows didn't accept the request to stay awake. Try again."))?;
         beat();
         *self.on.borrow_mut() = Some((awake, every(BEAT, beat)));

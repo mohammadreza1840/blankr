@@ -1,4 +1,4 @@
-//! Blankr., the editor.
+//! blankr., the editor.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -13,5 +13,5 @@ fn main() {
     #[cfg(windows)]
     win::run();
     #[cfg(not(any(target_os = "macos", windows)))]
-    eprintln!("Blankr. runs on macOS and Windows.");
+    eprintln!("blankr. runs on macOS and Windows.");
 }

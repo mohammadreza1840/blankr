@@ -2,15 +2,18 @@
 
 use std::cell::Cell;
 
+use blankr_core::theme::Appearance;
 use blankr_store::Sort;
 use blankr_ui::mac::{Backdrop, IconButton, Style, font, label, mtm, ns, rect, reduce_transparency};
+use blankr_ui::product;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlStateValueOn,
     NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSModalResponseOK, NSOpenPanel, NSPopUpButton,
-    NSScrollView, NSSlider, NSTextAlignment, NSTextDelegate, NSTextField, NSTextView, NSTextViewDelegate, NSView,
+    NSScrollView, NSSegmentSwitchTracking, NSSegmentedControl, NSSlider, NSTextAlignment, NSTextDelegate, NSTextField,
+    NSTextView, NSTextViewDelegate, NSView,
 };
 use objc2_foundation::{NSArray, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSURL};
 
@@ -37,6 +40,7 @@ const LOGIN_SETTINGS: isize = 13;
 const ACCESSIBILITY: isize = 14;
 const PRIVACY: isize = 15;
 const TRANSPARENCY: isize = 16;
+const THEME: isize = 17;
 const SIZE: isize = 20;
 const KEEP: isize = 21;
 const ORDER: isize = 22;
@@ -76,7 +80,7 @@ define_class!(
         fn transparency(&self, slider: &NSSlider) {
             let percent = slider.doubleValue().round().clamp(0.0, 100.0) as u8;
             super::with(|app| {
-                app.choose_transparency(percent);
+                app.change_look(|l| l.transparency = percent);
                 app.with_settings_view(|view| view.show_transparency(percent));
             });
         }
@@ -85,6 +89,8 @@ define_class!(
         fn setting(&self, sender: &AnyObject) {
             let (tag, on, choice) = if let Some(popup) = sender.downcast_ref::<NSPopUpButton>() {
                 (popup.tag(), false, usize::try_from(popup.indexOfSelectedItem()).unwrap_or(0))
+            } else if let Some(segments) = sender.downcast_ref::<NSSegmentedControl>() {
+                (segments.tag(), false, usize::try_from(segments.selectedSegment()).unwrap_or(0))
             } else if let Some(button) = sender.downcast_ref::<NSButton>() {
                 (button.tag(), button.state() == NSControlStateValueOn, 0)
             } else {
@@ -210,6 +216,28 @@ impl Column<'_> {
         shown
     }
 
+    /// One of a few choices, all in view.
+    fn segments(&mut self, tag: isize, title: &str, choices: &[&str], selected: usize) {
+        self.row_title(title);
+        let titles: Vec<_> = choices.iter().map(|c| ns(c)).collect();
+        // SAFETY: the target implements the action and outlives the page.
+        let control = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                &NSArray::from_retained_slice(&titles),
+                NSSegmentSwitchTracking::SelectOne,
+                Some(self.target),
+                Some(sel!(blankrSetting:)),
+                mtm(),
+            )
+        };
+        control.setSelectedSegment(selected as isize);
+        control.setTag(tag);
+        control.setControlSize(NSControlSize::Small);
+        NSAccessibility::setAccessibilityLabel(&*control, Some(&ns(title)));
+        self.place(&control, LEFT + 170.0, INNER - 170.0, 24.0);
+        self.y += 30.0;
+    }
+
     fn popup(&mut self, tag: isize, title: &str, choices: &[&str], selected: usize) {
         self.row_title(title);
         let popup = NSPopUpButton::new(mtm());
@@ -259,6 +287,14 @@ impl Column<'_> {
     }
 }
 
+/// Said when the other product's panel is open too.
+fn companion_note() -> String {
+    format!(
+        "{} is running too and keeps a history of its own. Turn recording off in one of them if you only want one.",
+        product().companion.name
+    )
+}
+
 /// An application's name, from its identifier.
 fn app_name(id: &str) -> String {
     let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
@@ -289,7 +325,7 @@ fn choose_apps() -> Vec<String> {
     panel.setCanChooseFiles(true);
     panel.setCanChooseDirectories(false);
     panel.setAllowsMultipleSelection(true);
-    panel.setMessage(Some(&ns("Choose apps whose copies Blankr. should never record")));
+    panel.setMessage(Some(&ns(&format!("Choose apps whose copies {} should never record", product().name))));
     panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&ns("/Applications"), true)));
     // A file chooser needs this program in front.
     NSApplication::sharedApplication(mtm()).activate();
@@ -338,13 +374,20 @@ impl SettingsView {
             c.note("Waiting for your approval in System Settings, under Login Items.", &orange);
             c.buttons(&[(LOGIN_SETTINGS, "Open Login Items")]);
         }
-        c.checkbox(MENU_BAR, "Keep running in the menu bar", true);
-        c.note("Turning this off closes this panel and stops all background activity.", &secondary);
+        if product().has_editor {
+            c.checkbox(MENU_BAR, "Keep running in the menu bar", true);
+            c.note("Turning this off closes this panel and stops all background activity.", &secondary);
+        }
 
         c.heading("Appearance");
-        let percent = c.slider(TRANSPARENCY, "Glass", app.transparency());
+        let look = app.look();
+        let themes: Vec<_> = Appearance::ALL.iter().map(|a| a.title()).collect();
+        let chosen = Appearance::ALL.iter().position(|a| *a == look.appearance).unwrap_or(0);
+        c.segments(THEME, "Theme", &themes, chosen);
+        let percent = c.slider(TRANSPARENCY, "Glass", look.transparency);
         *self.percent.borrow_mut() = Some(percent);
-        c.note("Liquid Glass for the panel and the editor. 0% is solid; higher lets more show through.", &secondary);
+        let what = if product().has_editor { "the panel and the editor" } else { "the panel" };
+        c.note(&format!("Liquid Glass for {what}. 0% is solid; higher lets more show through."), &secondary);
         if reduce_transparency() {
             c.note("Windows stay solid while Reduce transparency is on in System Settings.", &orange);
         }
@@ -358,12 +401,17 @@ impl SettingsView {
 
         c.heading("Clipboard history");
         c.checkbox(RECORD, "Record what I copy", settings.clipboard_enabled);
+        if settings.clipboard_enabled && system::companion_running() {
+            c.note(&companion_note(), &secondary);
+        }
         if settings.clipboard_enabled {
             if app.clipboard_denied() {
-                c.note("macOS is blocking access. Allow BlankrPanel under Paste from Other Apps.", &orange);
+                let program = product().panel_program;
+                c.note(&format!("macOS is blocking access. Allow {program} under Paste from Other Apps."), &orange);
                 c.buttons(&[(PRIVACY, "Open Privacy Settings")]);
             } else if app.clipboard_asks() {
-                c.note("macOS asks each time. To stop the questions, set BlankrPanel to Allow under Paste from Other Apps.", &orange);
+                let program = product().panel_program;
+                c.note(&format!("macOS asks each time. To stop the questions, set {program} to Allow under Paste from Other Apps."), &orange);
                 c.buttons(&[(PRIVACY, "Open Privacy Settings")]);
             }
             c.checkbox(PAUSE, "Pause recording", settings.paused);
@@ -378,7 +426,7 @@ impl SettingsView {
         c.popup(ORDER, "Order by", &ORDERS.iter().map(|(_, n)| *n).collect::<Vec<_>>(), order);
         c.checkbox(PASTE, "Paste straight away after choosing", settings.paste_automatically);
         if settings.paste_automatically && !system::accessibility_trusted(false) {
-            c.note("Pasting needs the Accessibility permission. Until then, choosing only copies. If BlankrPanel is already listed after an update, remove it and add it again.", &orange);
+            c.note(&format!("Pasting needs the Accessibility permission. Until then, choosing only copies. If {} is already listed after an update, remove it and add it again.", product().panel_program), &orange);
             c.buttons(&[(ACCESSIBILITY, "Open Accessibility Settings")]);
         }
 
@@ -433,12 +481,15 @@ impl SettingsView {
         let clear = if self.confirm.get() == CLEAR { "Click Again to Clear" } else { "Clear History" };
         let all = if self.confirm.get() == CLEAR_ALL { "Click Again to Remove All" } else { "Clear Including Pins" };
         c.buttons(&[(CLEAR, clear), (CLEAR_ALL, all)]);
-        c.note("Notes and clipboard history stay on this Mac. Blankr. never sends them anywhere.", &secondary);
+        c.note(
+            &format!("Notes and clipboard history stay on this Mac. {} never sends them anywhere.", product().name),
+            &secondary,
+        );
         let message = self.message.borrow().clone();
         if !message.is_empty() {
             c.note(&message, &NSColor::systemRedColor());
         }
-        c.buttons(&[(QUIT, "Quit Blankr. Menu Bar")]);
+        c.buttons(&[(QUIT, &super::app::quit_title())]);
         let height = c.y + 12.0;
 
         page.setFrame(rect(0.0, 0.0, WIDTH, height));
@@ -460,6 +511,11 @@ impl SettingsView {
                 }
             }
             MENU_BAR if !on => return app.disable_background(),
+            THEME => {
+                if let Some(&appearance) = Appearance::ALL.get(choice) {
+                    app.change_look(|l| l.appearance = appearance);
+                }
+            }
             RECORD => app.change_settings(|s| {
                 s.clipboard_enabled = on;
                 s.paused = false;

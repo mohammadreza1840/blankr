@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use blankr_core::editing;
 use blankr_core::theme::{
-    ACCENT, CHROME, EDITOR_BG, IDLE_TAB, Rgba, SECONDARY_TEXT, SELECTED_TAB, SEPARATOR, TERTIARY_TEXT, TEXT,
+    ACCENT, EDITOR_BG, IDLE_TAB, Rgba, SECONDARY_TEXT, SELECTED_TAB, SEPARATOR, TERTIARY_TEXT, TEXT,
 };
 use blankr_store::{Note, Notes};
+use blankr_ui::product;
 use blankr_ui::win::richedit::RichEdit;
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LRESULT, POINT, WPARAM};
 use blankr_ui::win::windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -16,12 +17,12 @@ use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::*;
 use blankr_ui::win::windows::core::w;
 use blankr_ui::win::{
-    Align, Button, Debounce, Font, MenuItem, NOTE_FACE, Surface, after, blend, client_size, create_control,
-    cursor_position, destroy, focus, forget, invalidate, move_window, popup_menu, send, set_colors, set_window_text,
-    show, subclass, text_width, themed, tooltip, window_text,
+    Align, Button, Debounce, Font, Layer, MenuItem, NOTE_FACE, Surface, after, client_size, create_control,
+    cursor_position, destroy, focus, forget, ink, invalidate, move_window, popup_menu, send, set_colors,
+    set_label_font, set_layer, set_window_text, show, subclass, text_width, themed, tooltip, window_fill, window_text,
 };
 
-use super::page::{Label, Style, paint_label, set_font, set_text, symbol_button, text};
+use super::page::{Label, Style, backdrop, paint_label, plain, set_font, set_text, symbol_button, text};
 
 const CHIPS: f64 = 40.0;
 const FOOTER: f64 = 32.0;
@@ -49,10 +50,6 @@ struct Strip {
     chips: RefCell<Vec<Chip>>,
     scroll: Cell<i32>,
     scale: Cell<f64>,
-}
-
-fn chrome() -> Rgba {
-    themed(CHROME)
 }
 
 fn chip_width(chip: &Chip, scale: f64) -> i32 {
@@ -107,7 +104,7 @@ impl NotesView {
         let scale = Rc::new(Cell::new(1.0));
         let view = Surface::new(
             parent,
-            |canvas| canvas.fill(canvas.bounds(), chrome()),
+            |canvas| canvas.fill(canvas.bounds(), window_fill()),
             |_, message, wparam: WPARAM, _| {
                 if message == WM_COMMAND && (wparam.0 >> 16) as u32 == EN_CHANGE {
                     super::with(|app| app.with_notes_view(|view, _| view.text_changed()));
@@ -120,7 +117,7 @@ impl NotesView {
         let wheel = strip.clone();
         let strip_view = Surface::new(
             view.hwnd,
-            |canvas| canvas.fill(canvas.bounds(), chrome()),
+            |canvas| canvas.fill(canvas.bounds(), window_fill()),
             move |hwnd, message, wparam: WPARAM, _| {
                 if message != WM_MOUSEWHEEL && message != WM_MOUSEHWHEEL {
                     return None;
@@ -132,7 +129,7 @@ impl NotesView {
                 Some(LRESULT(0))
             },
         );
-        let add = symbol_button(view.hwnd, "New note", "\u{E710}", 13.0, scale.clone(), chrome).on_click(|| {
+        let add = symbol_button(view.hwnd, "New note", "\u{E710}", 13.0, scale.clone(), plain).on_click(|| {
             after(0.0, || {
                 super::with(|app| app.new_note());
             });
@@ -161,27 +158,27 @@ impl NotesView {
             }),
         );
 
-        let empty =
-            Surface::new(view.hwnd, |canvas| canvas.fill(canvas.bounds(), themed(EDITOR_BG)), |_, _, _, _| None);
-        let placeholder = text_label(empty.hwnd, "No notes yet. Press + to start one.");
+        let empty = Surface::new(view.hwnd, |canvas| canvas.fill(canvas.bounds(), window_fill()), |_, _, _, _| None);
+        let style = Style::new(13.0, themed(SECONDARY_TEXT), plain());
+        let placeholder = text(empty.hwnd, "No notes yet. Press + to start one.", style, Align::Center);
 
         let footer = Surface::new(
             view.hwnd,
             |canvas| {
-                canvas.fill(canvas.bounds(), chrome());
+                canvas.fill(canvas.bounds(), window_fill());
                 let mut line = canvas.bounds();
                 line.bottom = 1;
-                canvas.fill(line, blend(themed(SEPARATOR), chrome()));
+                canvas.fill(line, themed(SEPARATOR));
             },
             |_, _, _, _| None,
         );
-        let status = text(footer.hwnd, "", Style::new(11.0, themed(TERTIARY_TEXT), chrome()));
+        let status = text(footer.hwnd, "", Style::new(11.0, themed(TERTIARY_TEXT), plain()), Align::Left);
         let sized = scale.clone();
         let undo = Button::new(footer.hwnd, "Undo delete", move |canvas, state| {
             let scale = sized.get();
             let font = Font::semibold(11.0 * scale);
             let label = Label { text: "Undo delete", font, color: themed(ACCENT), prominent: false, scale };
-            paint_label(canvas, state, chrome(), label);
+            paint_label(canvas, state, plain(), label);
         })
         .on_click(|| {
             super::with(|app| app.with_notes_view(|view, notes| view.undo_delete(notes)));
@@ -189,22 +186,21 @@ impl NotesView {
         tooltip(undo.hwnd, "Bring the deleted note back");
         show(undo.hwnd, false);
         let checklist =
-            symbol_button(footer.hwnd, "Checklist", "\u{E9D5}", 13.0, scale.clone(), chrome).on_click(|| {
+            symbol_button(footer.hwnd, "Checklist", "\u{E9D5}", 13.0, scale.clone(), plain).on_click(|| {
                 super::with(|app| app.with_notes_view(|view, _| view.insert_checklist()));
             });
         tooltip(checklist.hwnd, "Checklist");
-        let delete =
-            symbol_button(footer.hwnd, "Delete note", "\u{E74D}", 13.0, scale.clone(), chrome).on_click(|| {
-                after(0.0, || {
-                    super::with(|app| {
-                        app.with_notes_view(|view, notes| {
-                            if let Some(id) = view.current.get() {
-                                view.delete(notes, id);
-                            }
-                        })
-                    });
+        let delete = symbol_button(footer.hwnd, "Delete note", "\u{E74D}", 13.0, scale.clone(), plain).on_click(|| {
+            after(0.0, || {
+                super::with(|app| {
+                    app.with_notes_view(|view, notes| {
+                        if let Some(id) = view.current.get() {
+                            view.delete(notes, id);
+                        }
+                    })
                 });
             });
+        });
         tooltip(delete.hwnd, "Delete note");
 
         NotesView {
@@ -247,10 +243,10 @@ impl NotesView {
         self.text.set_zoom(scale / system);
         self.text.set_padding(px(10.0), px(12.0), px(8.0), 0);
         move_window(self.empty.hwnd, 0, top, width, area);
-        set_font(self.placeholder, 13.0 * scale, 400);
+        set_label_font(self.placeholder, Font::ui(13.0 * scale));
         move_window(self.placeholder, 0, area / 2 - px(30.0), width, px(20.0));
         move_window(self.footer.hwnd, 0, height - bottom, width, bottom);
-        set_font(self.status, 11.0 * scale, 400);
+        set_label_font(self.status, Font::ui(11.0 * scale));
         move_window(self.status, px(10.0), px(9.0), px(200.0), px(16.0));
         self.undo.place(width - px(164.0), px(4.0), px(90.0), px(24.0));
         self.checklist.place(width - px(66.0), px(4.0), px(26.0), px(24.0));
@@ -263,8 +259,8 @@ impl NotesView {
         self.text.set_background(themed(EDITOR_BG));
         self.text.set_base_style(NOTE_FACE, POINTS, themed(TEXT));
         self.loading.set(false);
-        set_colors(self.placeholder, blend(themed(SECONDARY_TEXT), themed(EDITOR_BG)), themed(EDITOR_BG));
-        set_colors(self.status, blend(themed(TERTIARY_TEXT), chrome()), chrome());
+        set_colors(self.placeholder, themed(SECONDARY_TEXT), plain());
+        set_colors(self.status, themed(TERTIARY_TEXT), plain());
     }
 
     fn say(&self, message: &str) {
@@ -273,7 +269,7 @@ impl NotesView {
 
     fn failed(&self, what: &str, error: &blankr_store::Error) {
         self.say(&format!("{what}: {error}"));
-        eprintln!("Blankr: {what}: {error}");
+        eprintln!("{}: {what}: {error}", product().name);
     }
 
     /// Shows the selected note and the row of notes.
@@ -318,16 +314,12 @@ impl NotesView {
         let (painted, scale) = (look.clone(), self.scale.clone());
         let button = Button::new(self.strip_view.hwnd, "Note", move |canvas, state| {
             let scale = scale.get();
-            let chrome = chrome();
-            canvas.fill(canvas.bounds(), chrome);
+            backdrop(canvas, plain());
             let selected = painted.selected.get();
-            let mut under = blend(themed(if selected { SELECTED_TAB } else { IDLE_TAB }), chrome);
+            canvas.round(canvas.bounds(), 5.0 * scale, themed(if selected { SELECTED_TAB } else { IDLE_TAB }));
             if selected {
-                under = blend(Rgba { a: 0.12, ..themed(ACCENT) }, under);
-            }
-            canvas.round(canvas.bounds(), 5.0 * scale, under);
-            if selected {
-                canvas.outline(canvas.bounds(), 5.0 * scale, blend(themed(SEPARATOR), chrome), 1.0);
+                canvas.round(canvas.bounds(), 5.0 * scale, Rgba { a: 0.12, ..themed(ACCENT) });
+                canvas.outline(canvas.bounds(), 5.0 * scale, themed(SEPARATOR), 1.0);
             }
             if state.focused {
                 canvas.outline(canvas.bounds(), 5.0 * scale, themed(ACCENT), scale.max(1.0));
@@ -336,7 +328,7 @@ impl NotesView {
             area.left += (8.0 * scale) as i32;
             area.right -= (6.0 * scale) as i32;
             let font = if selected { Font::semibold(12.0 * scale) } else { Font::ui(12.0 * scale) };
-            let color = blend(themed(if selected { TEXT } else { SECONDARY_TEXT }), under);
+            let color = ink(themed(if selected { TEXT } else { SECONDARY_TEXT }));
             canvas.text(&painted.label.borrow(), area, &font, color, Align::Left);
         });
         // Each rebuilds or edits the row, so it happens after the click is over.
@@ -561,6 +553,8 @@ impl NotesView {
         let field = create_control(w!("EDIT"), name, style, WINDOW_EX_STYLE::default(), self.strip_view.hwnd);
         set_font(field, 12.0 * scale, 500);
         set_colors(field, themed(TEXT), themed(EDITOR_BG));
+        // Over the other notes' buttons, so solid even on glass.
+        set_layer(field, Layer::Solid);
         let hint = blankr_ui::win::wide(&note.label());
         // EM_SETCUEBANNER
         send(field, 0x1501, 1, hint.as_ptr() as isize);
@@ -617,16 +611,6 @@ impl NotesView {
         }
         self.reload(notes);
     }
-}
-
-fn text_label(parent: HWND, content: &str) -> HWND {
-    let control = text(parent, content, Style::new(13.0, themed(SECONDARY_TEXT), themed(EDITOR_BG)));
-    // SAFETY: SS_CENTER on a control of this thread.
-    unsafe {
-        let style = GetWindowLongPtrW(control, GWL_STYLE);
-        SetWindowLongPtrW(control, GWL_STYLE, style | 1);
-    }
-    control
 }
 
 /// The usual editing commands.

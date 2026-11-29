@@ -1,5 +1,6 @@
 //! The menu bar.
 
+use blankr_core::theme::Appearance;
 use blankr_ui::mac::{mtm, ns};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
@@ -35,13 +36,20 @@ fn submenu(parent: &NSMenu, title: &str) -> Retained<NSMenu> {
     child
 }
 
+/// System, Light and Dark; the app delegate ticks the one in use.
+pub fn appearance_items(menu: &NSMenu) {
+    for (index, appearance) in Appearance::ALL.iter().enumerate() {
+        item(menu, appearance.title(), sel!(blankrAppearance:), "").setTag(index as isize);
+    }
+}
+
 pub fn install(application: &NSApplication) {
     let shift = NSEventModifierFlags::Shift;
     let option = NSEventModifierFlags::Option;
     let bar = menu("");
 
-    let app = submenu(&bar, "Blankr.");
-    item(&app, "About Blankr.", sel!(orderFrontStandardAboutPanel:), "");
+    let app = submenu(&bar, "blankr.");
+    item(&app, "About blankr.", sel!(orderFrontStandardAboutPanel:), "");
     separator(&app);
     item(&app, "Quick Notes & Clipboard", sel!(blankrShowPanel:), "");
     item(&app, "Run in Menu Bar", sel!(blankrToggleBackground:), "");
@@ -49,11 +57,11 @@ pub fn install(application: &NSApplication) {
     let services = submenu(&app, "Services");
     application.setServicesMenu(Some(&services));
     separator(&app);
-    item(&app, "Hide Blankr.", sel!(hide:), "h");
+    item(&app, "Hide blankr.", sel!(hide:), "h");
     item_with(&app, "Hide Others", sel!(hideOtherApplications:), "h", COMMAND | option);
     item(&app, "Show All", sel!(unhideAllApplications:), "");
     separator(&app);
-    item(&app, "Quit Blankr.", sel!(terminate:), "q");
+    item(&app, "Quit blankr.", sel!(terminate:), "q");
 
     let file = submenu(&bar, "File");
     item(&file, "New Tab", sel!(blankrNewTab:), "t");
@@ -90,6 +98,8 @@ pub fn install(application: &NSApplication) {
     item(&view, "Actual Size", sel!(blankrActualSize:), "0");
     separator(&view);
     item_with(&view, "Toggle Line Numbers", sel!(blankrToggleLineNumbers:), "l", COMMAND | option);
+    separator(&view);
+    appearance_items(&submenu(&view, "Appearance"));
     separator(&view);
 
     let window = submenu(&bar, "Window");

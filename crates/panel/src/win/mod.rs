@@ -1,9 +1,11 @@
-//! The Windows tray helper: starting up and keeping to one copy.
+//! The Windows tray panel: starting up and keeping to one copy.
 
 mod app;
 mod clipboard;
+mod dismiss;
 mod history;
 mod hotkeys;
+mod monitor;
 mod notes;
 mod other;
 mod page;
@@ -18,8 +20,8 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use app::App;
-use blankr_ui::win::{Prefs, app_id, listen, message_loop, post, single_instance, start_up};
-use blankr_ui::{keys, messages};
+use blankr_ui::win::{Prefs, app_id, listen, message_loop, post, running, single_instance, start_up, wait_until};
+use blankr_ui::{keys, messages, product};
 
 thread_local! {
     static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
@@ -40,6 +42,12 @@ fn requested_tab() -> Option<String> {
 
 pub fn run() {
     start_up();
+    // How an installer closes a running panel before replacing it.
+    if std::env::args_os().any(|a| a == "--quit") {
+        post("panel", messages::QUIT_PANEL, "update");
+        wait_until(|| !running("panel"));
+        return;
+    }
     let show = requested_tab();
     let Some(_instance) = single_instance(&format!("{}.panel", app_id())) else {
         // Already running. Signing in asks for nothing; a person asks for the panel.
@@ -48,8 +56,8 @@ pub fn run() {
         }
         return;
     };
-    // Started at sign-in after being switched off: tidy up and leave.
-    if Prefs::shared().bool(keys::RUN_IN_BACKGROUND) != Some(true) && show.is_none() {
+    // Started at sign-in after being switched off in the editor: tidy up and leave.
+    if product().has_editor && Prefs::shared().bool(keys::RUN_IN_BACKGROUND) != Some(true) && show.is_none() {
         let _ = system::set_open_at_login(false);
         return;
     }

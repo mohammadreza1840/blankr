@@ -8,12 +8,17 @@ use std::rc::Rc;
 
 use blankr_core::theme::{EDITOR_BG, SECONDARY_TEXT};
 use blankr_core::{DocumentKind, markdown};
+use blankr_ui::product;
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LRESULT, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::System::Com::CoTaskMemFree;
-use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F11, VK_MENU, VK_SHIFT};
+use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::{
+    GWL_STYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_CLIPCHILDREN,
+};
 use blankr_ui::win::windows::core::{HSTRING, Interface, PWSTR};
 use blankr_ui::win::{
-    Align, Font, Surface, after, client_size, dark, dpi_scale, invalidate, shell_open, show, test_directory, themed,
+    Align, Font, Surface, after, client_size, dark, dpi_scale, ink, invalidate, is_glass, shell_open, show,
+    test_directory, themed, window_fill,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -30,6 +35,8 @@ struct Page {
     tab: String,
     source: String,
     folder: Option<PathBuf>,
+    /// Whether it was loaded on solid paper, for a window without glass.
+    solid: bool,
 }
 
 #[derive(Default)]
@@ -54,7 +61,16 @@ fn data_folder() -> PathBuf {
     if let Some(test) = test_directory() {
         return test.join("webview");
     }
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("Blankr").join("WebView2")
+    let local = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+    local.join(product().folder).join("WebView2")
+}
+
+/// A page on a see-through background: the panels behind code and tables let it show too.
+fn on_clear_paper(page: &str) -> String {
+    let washes = ":root { --code-bg: rgba(0,0,0,.05); --soft: rgba(0,0,0,.035); }\n\
+                  @media (prefers-color-scheme: dark) { \
+                  :root { --code-bg: rgba(255,255,255,.08); --soft: rgba(255,255,255,.05); } }\n</style>";
+    page.replacen("</style>", washes, 1)
 }
 
 fn large_page_file() -> PathBuf {
@@ -128,10 +144,13 @@ impl State {
     fn apply_theme(&self) {
         let Some(controller) = self.controller.borrow().clone() else { return };
         let color = themed(EDITOR_BG);
+        // On glass the page has no background of its own: the view behind it, tinted like
+        // the rest of the window, shows through.
+        let opacity = if is_glass() { 0 } else { 255 };
         // SAFETY: calls on this thread's web view; older runtimes lack the interfaces.
         unsafe {
             if let Ok(controller) = controller.cast::<ICoreWebView2Controller2>() {
-                let background = COREWEBVIEW2_COLOR { A: 255, R: color.r, G: color.g, B: color.b };
+                let background = COREWEBVIEW2_COLOR { A: opacity, R: color.r, G: color.g, B: color.b };
                 let _ = controller.SetDefaultBackgroundColor(background);
             }
             if let Ok(profile) = controller.CoreWebView2().and_then(|w| w.cast::<ICoreWebView2_13>()?.Profile()) {
@@ -146,17 +165,18 @@ impl State {
 
     fn load(&self) {
         let Some(controller) = self.controller.borrow().clone() else { return };
-        let wanted = self.wanted.borrow().clone();
-        if wanted.is_none() || wanted == *self.loaded.borrow() {
+        let Some(mut page) = self.wanted.borrow().clone() else { return };
+        page.solid = !is_glass();
+        if self.loaded.borrow().as_ref() == Some(&page) {
             return;
         }
-        *self.loaded.borrow_mut() = wanted.clone();
-        let Some(page) = wanted else { return };
+        *self.loaded.borrow_mut() = Some(page.clone());
         let mut body = markdown::render(&page.source);
         if let Some(folder) = &page.folder {
             body = markdown::link_local_files(&body, folder, file_address);
         }
-        let html = markdown::on_solid_paper(&markdown::page(&body, page.folder.as_deref()));
+        let html = markdown::page(&body, page.folder.as_deref());
+        let html = if page.solid { markdown::on_solid_paper(&html) } else { on_clear_paper(&html) };
         // SAFETY: calls on this thread's web view.
         unsafe {
             let Ok(web) = controller.CoreWebView2() else { return };
@@ -169,7 +189,8 @@ impl State {
     }
 }
 
-/// Sets up a new web view: no page scripts, links opened by Blankr, its shortcuts kept.
+/// Sets up a new web view: no page scripts, links opened by the editor, its shortcuts
+/// kept.
 fn configure(state: &Rc<State>, controller: &ICoreWebView2Controller) -> blankr_ui::win::windows::core::Result<()> {
     // SAFETY: configuring a new web view before first use.
     unsafe {
@@ -223,7 +244,17 @@ fn configure(state: &Rc<State>, controller: &ICoreWebView2Controller) -> blankr_
                 let mut key = 0;
                 args.VirtualKey(&mut key)?;
                 let held = |k: u16| GetKeyState(i32::from(k)) < 0;
-                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || !held(VK_CONTROL.0) || held(VK_MENU.0) {
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || held(VK_MENU.0) {
+                    return Ok(());
+                }
+                if key == u32::from(VK_F11.0) {
+                    args.SetHandled(true)?;
+                    after(0.0, || {
+                        super::with(|app| app.toggle_full_screen());
+                    });
+                    return Ok(());
+                }
+                if !held(VK_CONTROL.0) {
                     return Ok(());
                 }
                 let shift = held(VK_SHIFT.0);
@@ -339,7 +370,7 @@ impl Preview {
         let view = Surface::new(
             parent,
             move |canvas| {
-                canvas.fill(canvas.bounds(), themed(EDITOR_BG));
+                canvas.fill(canvas.bounds(), window_fill());
                 if painted.failed.get() {
                     let scale = dpi_scale(painted.host());
                     let area = RECT {
@@ -353,7 +384,7 @@ impl Preview {
                          Install it from Microsoft, or use the pencil button to read and edit the source.",
                         area,
                         &Font::ui(13.0 * scale),
-                        themed(SECONDARY_TEXT),
+                        ink(themed(SECONDARY_TEXT)),
                         Align::Left,
                     );
                 }
@@ -374,6 +405,12 @@ impl Preview {
                 }
             },
         );
+        // Painted behind the web view too, which on glass is see-through.
+        // SAFETY: changing a style of this program's window.
+        unsafe {
+            let style = GetWindowLongPtrW(view.hwnd, GWL_STYLE);
+            SetWindowLongPtrW(view.hwnd, GWL_STYLE, style & !(WS_CLIPCHILDREN.0 as isize));
+        }
         state.host.set(view.hwnd.0 as isize);
         show(view.hwnd, false);
         Preview { view, state }
@@ -382,8 +419,12 @@ impl Preview {
     pub fn show(&self, tab: &str, source: &str, folder: Option<&Path>, zoom: f64) {
         let state = &self.state;
         state.zoom.set(zoom);
-        *state.wanted.borrow_mut() =
-            Some(Page { tab: tab.to_owned(), source: source.to_owned(), folder: folder.map(Path::to_owned) });
+        *state.wanted.borrow_mut() = Some(Page {
+            tab: tab.to_owned(),
+            source: source.to_owned(),
+            folder: folder.map(Path::to_owned),
+            solid: true,
+        });
         show(self.view.hwnd, true);
         if state.controller.borrow().is_some() {
             state.apply_zoom();
@@ -441,8 +482,11 @@ impl Preview {
         }
     }
 
+    /// Follows a change of theme or glass.
     pub fn theme_changed(&self) {
         self.state.apply_theme();
+        // Loads again only if the paper has to change with the glass.
+        self.state.load();
         invalidate(self.view.hwnd);
     }
 }

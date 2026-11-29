@@ -5,12 +5,15 @@ use std::cell::RefCell;
 use blankr_core::theme::Rgba;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-    ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget,
+    ID2D1Factory, ID2D1GeometrySink, ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
@@ -33,8 +36,12 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, STREAM
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, HICON};
 use windows::core::{HSTRING, Interface, w};
+use windows_numerics::Vector2;
 
 struct Factories {
+    shapes: ID2D1Factory,
+    /// Lines with rounded ends and corners.
+    rounded: Option<ID2D1StrokeStyle>,
     write: IDWriteFactory,
     target: ID2D1DCRenderTarget,
     icons: &'static str,
@@ -74,7 +81,15 @@ impl Factories {
                 fonts.FindFamilyName(w!("Segoe Fluent Icons"), &mut index, &mut exists).is_ok() && exists.into()
             });
             let icons = if fluent { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" };
-            Factories { write, target, icons }
+            let line = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                miterLimit: 10.0,
+                ..Default::default()
+            };
+            let rounded = d2d.CreateStrokeStyle(&line, None).ok();
+            Factories { shapes: d2d, rounded, write, target, icons }
         }
     }
 }
@@ -281,9 +296,15 @@ fn area(r: RECT) -> D2D_RECT_F {
     D2D_RECT_F { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 }
 }
 
+fn point((x, y): (f64, f64)) -> Vector2 {
+    Vector2::new(x as f32, y as f32)
+}
+
 /// What is being drawn. Coordinates are pixels from the painted area's top left.
 pub struct Canvas {
     target: ID2D1DCRenderTarget,
+    shapes: ID2D1Factory,
+    rounded: Option<ID2D1StrokeStyle>,
     write: IDWriteFactory,
     pub width: i32,
     pub height: i32,
@@ -298,7 +319,8 @@ impl Canvas {
         if width <= 0 || height <= 0 {
             return;
         }
-        let (target, write) = FACTORIES.with(|f| (f.target.clone(), f.write.clone()));
+        let (target, write, shapes, rounded) =
+            FACTORIES.with(|f| (f.target.clone(), f.write.clone(), f.shapes.clone(), f.rounded.clone()));
         // SAFETY: GDI objects are created, used and released within this call.
         unsafe {
             let memory = CreateCompatibleDC(Some(dc));
@@ -325,7 +347,8 @@ impl Canvas {
             if target.BindDC(memory, &local).is_ok() {
                 target.BeginDraw();
                 target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                let canvas = Canvas { target: target.clone(), write, width, height, icons: RefCell::default() };
+                let canvas =
+                    Canvas { target: target.clone(), shapes, rounded, write, width, height, icons: RefCell::default() };
                 draw(&canvas);
                 let _ = target.EndDraw(None, None);
                 for (icon, r) in canvas.icons.take() {
@@ -375,6 +398,75 @@ impl Canvas {
             let shape = D2D1_ROUNDED_RECT { rect: inner, radiusX: radius as f32, radiusY: radius as f32 };
             // SAFETY: drawing between BeginDraw and EndDraw.
             unsafe { self.target.DrawRoundedRectangle(&shape, &brush, width as f32, None) };
+        }
+    }
+
+    /// Part of a circle's outline, clockwise from the top, with rounded ends. A
+    /// `fraction` of 1 draws the whole circle.
+    pub fn arc(&self, center: (f64, f64), radius: f64, width: f64, fraction: f64, c: Rgba) {
+        if fraction <= 0.0 || radius <= 0.0 {
+            return;
+        }
+        let Some(brush) = self.brush(c) else { return };
+        if fraction >= 0.999 {
+            let circle = D2D1_ELLIPSE { point: point(center), radiusX: radius as f32, radiusY: radius as f32 };
+            // SAFETY: drawing between BeginDraw and EndDraw.
+            unsafe { self.target.DrawEllipse(&circle, &brush, width as f32, None) };
+            return;
+        }
+        let at = |angle: f64| point((center.0 + radius * angle.sin(), center.1 - radius * angle.cos()));
+        let segment = D2D1_ARC_SEGMENT {
+            point: at(fraction * std::f64::consts::TAU),
+            size: D2D_SIZE_F { width: radius as f32, height: radius as f32 },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: if fraction > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+        };
+        // SAFETY: a figure begun and ended within this call, then drawn.
+        let shape = self.path(at(0.0), false, |sink| unsafe { sink.AddArc(&segment) });
+        if let Some(shape) = shape {
+            // SAFETY: drawing between BeginDraw and EndDraw.
+            unsafe { self.target.DrawGeometry(&shape, &brush, width as f32, self.rounded.as_ref()) };
+        }
+    }
+
+    /// A line through the points, with rounded corners and ends.
+    pub fn polyline(&self, points: &[(f64, f64)], c: Rgba, width: f64) {
+        let [first, rest @ ..] = points else { return };
+        let Some(brush) = self.brush(c) else { return };
+        let rest: Vec<Vector2> = rest.iter().map(|&p| point(p)).collect();
+        // SAFETY: lines added to an open figure.
+        let shape = self.path(point(*first), false, |sink| unsafe { sink.AddLines(&rest) });
+        if let Some(shape) = shape {
+            // SAFETY: drawing between BeginDraw and EndDraw.
+            unsafe { self.target.DrawGeometry(&shape, &brush, width as f32, self.rounded.as_ref()) };
+        }
+    }
+
+    /// The area inside the points.
+    pub fn polygon(&self, points: &[(f64, f64)], c: Rgba) {
+        let [first, rest @ ..] = points else { return };
+        let Some(brush) = self.brush(c) else { return };
+        let rest: Vec<Vector2> = rest.iter().map(|&p| point(p)).collect();
+        // SAFETY: lines added to an open figure.
+        let shape = self.path(point(*first), true, |sink| unsafe { sink.AddLines(&rest) });
+        if let Some(shape) = shape {
+            // SAFETY: drawing between BeginDraw and EndDraw.
+            unsafe { self.target.FillGeometry(&shape, &brush, None) };
+        }
+    }
+
+    /// A shape made of one figure.
+    fn path(&self, start: Vector2, closed: bool, add: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry> {
+        // SAFETY: the sink is opened, filled and closed before the shape is used.
+        unsafe {
+            let shape = self.shapes.CreatePathGeometry().ok()?;
+            let sink = shape.Open().ok()?;
+            sink.BeginFigure(start, D2D1_FIGURE_BEGIN_FILLED);
+            add(&sink);
+            sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+            sink.Close().ok()?;
+            Some(shape)
         }
     }
 

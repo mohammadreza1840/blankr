@@ -10,9 +10,10 @@ pub fn user_directory(directory: NSSearchPathDirectory) -> Option<PathBuf> {
     paths.firstObject().map(|p| PathBuf::from(p.to_string()))
 }
 
-/// Blankr.'s own folder, holding the editor's session and the panel's data.
+/// The app's own folder, holding the panel's data and, for blankr., the editor's
+/// session.
 pub fn data_directory() -> PathBuf {
     user_directory(NSSearchPathDirectory::ApplicationSupportDirectory)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("Blankr")
+        .join(crate::product().folder)
 }

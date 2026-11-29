@@ -41,7 +41,7 @@ fn registered(name: &str) -> u32 {
     unsafe { RegisterClipboardFormatW(&HSTRING::from(name)) }
 }
 
-/// Marks what Blankr. itself puts on the clipboard, so it is not recorded again.
+/// Marks what this program itself puts on the clipboard, so it is not recorded again.
 fn own_marker() -> String {
     format!("{}.from-history", app_id())
 }

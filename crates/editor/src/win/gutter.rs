@@ -4,10 +4,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use blankr_core::text::{line_of, line_starts_utf16};
-use blankr_core::theme::{EDITOR_BG, TERTIARY_TEXT};
+use blankr_core::theme::TERTIARY_TEXT;
 use blankr_ui::win::richedit::RichEdit;
 use blankr_ui::win::windows::Win32::Foundation::{HWND, RECT};
-use blankr_ui::win::{Align, Canvas, Font, Surface, client_size, invalidate, text_width, themed};
+use blankr_ui::win::{Align, Canvas, Font, Surface, client_size, ink, invalidate, text_width, themed, window_fill};
 
 #[derive(Default)]
 struct State {
@@ -24,14 +24,14 @@ pub struct Gutter {
 }
 
 fn draw(canvas: &Canvas, edit: RichEdit, state: &State) {
-    canvas.fill(canvas.bounds(), themed(EDITOR_BG));
+    canvas.fill(canvas.bounds(), window_fill());
     let starts = state.starts.borrow();
     if starts.is_empty() {
         return;
     }
     let scale = state.scale.get();
     let font = Font::mono(10.5 * scale);
-    let color = themed(TERTIARY_TEXT);
+    let color = ink(themed(TERTIARY_TEXT));
     let length = edit.len();
     let first = edit.line_start(edit.first_visible_line()).unwrap_or(0);
     // The height of one displayed row, for centering the number on it.

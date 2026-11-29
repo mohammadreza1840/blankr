@@ -1,8 +1,10 @@
 //! The macOS menu bar helper: application lifecycle and the events that reach it.
 
 mod app;
+mod dismiss;
 mod history;
 mod hotkeys;
+mod monitor;
 mod notes;
 mod other;
 mod pasteboard;
@@ -91,11 +93,6 @@ define_class!(
         #[unsafe(method(blankrStatusClicked:))]
         fn status_clicked(&self, _sender: Option<&AnyObject>) {
             with(App::status_clicked);
-        }
-
-        #[unsafe(method(blankrTabChosen:))]
-        fn tab_chosen(&self, _sender: Option<&AnyObject>) {
-            with(App::tab_chosen);
         }
 
         #[unsafe(method(blankrOpenEditor:))]
@@ -195,7 +192,7 @@ pub fn run() {
     application.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     #[cfg(feature = "test-hooks")]
     if let Ok(appearance) = std::env::var("BLANKR_TEST_APPEARANCE") {
-        blankr_ui::mac::force_appearance(appearance == "dark");
+        blankr_ui::mac::pretend_system_appearance(appearance == "dark");
     }
     // SAFETY: plain NSObject initialization.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };

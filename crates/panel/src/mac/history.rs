@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use blankr_store::{Item, Kind, now, search};
 use blankr_ui::mac::{Backdrop, Debounce, Edge, IconButton, Style, font, label, mtm, ns, rect, symbol};
+use blankr_ui::product;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, MainThreadOnly, define_class, msg_send, sel};
@@ -327,7 +328,7 @@ impl HistoryView {
         let selected = self.selected().map(|(id, _)| id);
         let settings = app.settings();
         let items = app.history.borrow().list(settings.sort).unwrap_or_else(|e| {
-            eprintln!("Blankr: reading history failed: {e}");
+            eprintln!("reading history failed: {e}");
             Vec::new()
         });
         *self.items.borrow_mut() = items;
@@ -383,21 +384,27 @@ impl HistoryView {
         };
         let (message, action) = match notice {
             Notice::Off => (
-                "Clipboard history is off.\n\nWhen on, Blankr. keeps what you copy on this computer only, so you can find and paste it again. Passwords marked private are skipped.",
+                format!(
+                    "Clipboard history is off.\n\nWhen on, {} keeps what you copy on this computer only, so you can find and paste it again. Passwords marked private are skipped.",
+                    product().name
+                ),
                 "Turn On",
             ),
             Notice::Denied => (
-                "macOS is blocking access to the clipboard.\n\nIn System Settings, open Privacy & Security, then Paste from Other Apps, and allow BlankrPanel.",
+                format!(
+                    "macOS is blocking access to the clipboard.\n\nIn System Settings, open Privacy & Security, then Paste from Other Apps, and allow {}.",
+                    product().panel_program
+                ),
                 "Open Privacy Settings",
             ),
-            Notice::Empty => ("Nothing yet. Copy something and it will appear here.", ""),
-            Notice::NoMatch => ("No matches.", ""),
-            Notice::None => ("", ""),
+            Notice::Empty => ("Nothing yet. Copy something and it will appear here.".to_owned(), ""),
+            Notice::NoMatch => ("No matches.".to_owned(), ""),
+            Notice::None => (String::new(), ""),
         };
         let blocking = notice != Notice::None;
         self.scroll.setHidden(blocking);
         self.notice.setHidden(!blocking);
-        self.notice.setStringValue(&ns(message));
+        self.notice.setStringValue(&ns(&message));
         self.notice_button.setHidden(action.is_empty());
         if !action.is_empty() {
             self.notice_button.setTitle(&ns(action));

@@ -5,10 +5,11 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 
 use blankr_ui::mac::ns;
+use blankr_ui::product;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
-use objc2_app_kit::{NSBeep, NSWorkspace, NSWorkspaceOpenConfiguration};
+use objc2_app_kit::{NSBeep, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
 use objc2_foundation::{NSBundle, NSDictionary, NSError, NSNumber, NSString, NSURL};
 
@@ -19,6 +20,12 @@ unsafe extern "C" {
 
 /// The V key on the ANSI layout.
 const KEY_V: u16 = 9;
+
+/// Whether the other product's panel (Buddy's, or blankr.'s) is running.
+pub fn companion_running() -> bool {
+    let id = ns(product().companion.mac_panel);
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).count() > 0
+}
 
 pub fn beep() {
     NSBeep();
