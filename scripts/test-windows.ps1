@@ -563,8 +563,9 @@ function New-Video($before) {
     if ($found) { Videos | Where-Object { $_ -notin $before } | Select-Object -First 1 }
 }
 
-# Read from the MP4 itself: its index comes first, with the length in "mvhd" and the
-# picture's size at the end of "tkhd".
+# Read from the MP4 itself: its index holds the length in "mvhd" and the picture's
+# size at the end of "tkhd". The index comes after the pictures, so it is looked for
+# from the end.
 function Video-Facts([string] $video) {
     $bytes = [System.IO.File]::ReadAllBytes($video)
     $letters = [System.Text.Encoding]::GetEncoding(28591).GetString($bytes)   # One character a byte.
@@ -574,8 +575,8 @@ function Video-Facts([string] $video) {
         for ($i = 0; $i -lt $count; $i++) { $value = $value * 256 + $bytes[$at + $i] }
         $value
     }
-    $movie = $letters.IndexOf("mvhd", [System.StringComparison]::Ordinal) + 4
-    $track = $letters.IndexOf("tkhd", [System.StringComparison]::Ordinal) - 4
+    $movie = $letters.LastIndexOf("mvhd", [System.StringComparison]::Ordinal) + 4
+    $track = $letters.LastIndexOf("tkhd", [System.StringComparison]::Ordinal) - 4
     if ($movie -lt 4 -or $track -lt 0) { return [pscustomobject]@{ Width = 0; Height = 0; Seconds = 0.0 } }
     $long = $bytes[$movie] -eq 1
     $scale = & $number ($movie + $(if ($long) { 20 } else { 12 })) 4

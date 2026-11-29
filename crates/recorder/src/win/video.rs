@@ -7,10 +7,11 @@ use std::path::Path;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFByteStream, IMFSinkWriter, IMFSourceReader, MF_ACCESSMODE_READWRITE, MF_FILEFLAGS_NONE,
-    MF_MPEG4SINK_MOOV_BEFORE_MDAT, MF_MT_FRAME_SIZE, MF_OPENMODE_DELETE_IF_EXIST, MF_PD_DURATION,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_MT_FRAME_SIZE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_OPENMODE_DELETE_IF_EXIST,
+    MF_PD_DURATION, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM,
     MF_TRANSCODE_CONTAINERTYPE, MFCreateAttributes, MFCreateFile, MFCreateSinkWriterFromURL,
-    MFCreateSourceReaderFromURL, MFTranscodeContainerType_MPEG4,
+    MFCreateSourceReaderFromURL, MFTranscodeContainerType_MPEG4, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+    MFVideoTransferMatrix_BT709,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt64;
 use windows::core::{Error, HSTRING, PCWSTR, Result};
@@ -77,11 +78,15 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
     unsafe {
         let kind = step("reading its format", reader.GetNativeMediaType(VIDEO, 0))?;
         let mut attributes: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attributes, 2)?;
+        MFCreateAttributes(&mut attributes, 1)?;
         let attributes = attributes.ok_or_else(Error::empty)?;
+        // The index goes at the end. Asking for it at the front gives a file whose
+        // index points to the wrong places.
         attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
-        // The index at the front, so the video starts at once when sent over the web.
-        attributes.SetUINT32(&MF_MPEG4SINK_MOOV_BEFORE_MDAT, 1)?;
+        // The colour space the pictures were encoded in, which the copy would lose.
+        kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+        kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
         let file = step("creating the video", Output::create(to))?;
         let writer = step("creating the writer", file.writer(&attributes))?;
         let stream = step("adding the pictures", writer.AddStream(&kind))?;
@@ -163,14 +168,9 @@ fn read_pixel(video: &Path, seconds: f64, x: f64, y: f64) -> Result<(u8, u8, u8)
         // The last picture that begins no later than the moment asked for.
         let until = (seconds * 1e7) as i64;
         let mut shown = None;
-        let mut decodes = 0u32;
         loop {
             let (mut flags, mut at, mut sample) = (0u32, 0i64, None);
             step("decoding", reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)))?;
-            decodes += 1;
-            if sample.is_none() {
-                eprintln!("video: read {decodes}: flags {flags:#x} at {at}");
-            }
             if let Some(sample) = sample {
                 if at > until && shown.is_some() {
                     break;
@@ -185,7 +185,7 @@ fn read_pixel(video: &Path, seconds: f64, x: f64, y: f64) -> Result<(u8, u8, u8)
             }
         }
         let failed = |why: String| Error::new(E_FAIL, why);
-        let shown = shown.ok_or_else(|| failed(format!("no picture in {decodes} reads")))?;
+        let shown = shown.ok_or_else(|| failed("no picture could be decoded".to_owned()))?;
         let buffer = step("gathering the picture", shown.ConvertToContiguousBuffer())?;
         let (column, row) = ((x * f64::from(width - 1)) as isize, (y * f64::from(height - 1)) as isize);
         let color = |at: *const u8| (*at.add(2), *at.add(1), *at);

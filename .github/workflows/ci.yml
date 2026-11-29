@@ -71,8 +71,11 @@ jobs:
           # The window test reads colors from videos; make sure that works here.
           "$record" "$RUNNER_TEMP/screen/Desktop/test recording 2026-01-02 at 03.04.05.mp4" pixel 1 0.5 0.5
           "$record" "$RUNNER_TEMP/area" area
+          cp "$RUNNER_TEMP"/area/Desktop/*.mp4 test-results/area.mp4
           "$record" "$RUNNER_TEMP/die" die && exit 1
+          cp "$RUNNER_TEMP/die/Recordings in progress/"*.mp4 test-results/unfinished.mp4
           "$record" "$RUNNER_TEMP/die" recover
+          cp "$RUNNER_TEMP"/die/Desktop/*.mp4 test-results/recovered.mp4
       - name: Drive the app
         run: >
           pwsh scripts/test-windows.ps1 -Binaries target/debug -Output test-results
