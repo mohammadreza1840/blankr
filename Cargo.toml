@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/store"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.90"
+authors = ["Sabiq Sabry"]
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+blankr-core = { path = "crates/core" }
+blankr-store = { path = "crates/store" }
+blankr-ui = { path = "crates/ui" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# One profile for every release: small first, still fast.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The highlighter scans whole files on each edit pause; it is worth a little size.
+[profile.release.package.blankr-core]
+opt-level = 3

@@ -5,6 +5,9 @@ xcuserdata/
 *.moved-aside
 DerivedData/
 
+# Rust
+target/
+
 # Local build cache (see scripts/build-release-dmg.sh)
 .build/
 

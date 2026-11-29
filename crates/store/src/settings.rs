@@ -1,0 +1,147 @@
+//! Choices made in the panel. Stored as JSON, so new options default sensibly after an
+//! update.
+
+use serde::{Deserialize, Serialize};
+
+/// A global shortcut: modifier keys plus one key, named as on the keyboard ("V", "N").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hotkey {
+    pub control: bool,
+    pub option: bool,
+    pub shift: bool,
+    /// ⌘ on macOS, the Windows key on Windows.
+    pub command: bool,
+    /// The platform's virtual key code.
+    pub code: u32,
+    pub key: String,
+}
+
+impl Hotkey {
+    /// ⌃⌘ on macOS (clear of the common clipboard tools), Ctrl+Alt on Windows.
+    fn standard(key: &str, mac_code: u32) -> Hotkey {
+        let windows = cfg!(windows);
+        Hotkey {
+            control: true,
+            option: windows,
+            shift: false,
+            command: !windows,
+            code: if windows { u32::from(key.as_bytes()[0]) } else { mac_code },
+            key: key.to_owned(),
+        }
+    }
+
+    /// As menus show it: "⌃⌘V" or "Ctrl+Alt+V".
+    pub fn display(&self) -> String {
+        let mut out = String::new();
+        let names: [(bool, &str, &str); 4] = [
+            (self.control, "\u{2303}", "Ctrl+"),
+            (self.option, "\u{2325}", "Alt+"),
+            (self.shift, "\u{21E7}", "Shift+"),
+            (self.command, "\u{2318}", "Win+"),
+        ];
+        for (held, mac, windows) in names {
+            if held {
+                out.push_str(if cfg!(windows) { windows } else { mac });
+            }
+        }
+        out.push_str(&self.key);
+        out
+    }
+
+    /// A global shortcut must not swallow ordinary typing.
+    pub fn is_usable(&self) -> bool {
+        self.control || self.option || self.command
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sort {
+    #[default]
+    LastCopied,
+    FirstCopied,
+    MostCopied,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Nothing is recorded until the user turns this on.
+    pub clipboard_enabled: bool,
+    pub paused: bool,
+    /// Unpinned entries kept.
+    pub max_items: u32,
+    /// Days an unpinned entry is kept; 0 keeps it until the limit pushes it out.
+    pub keep_days: u32,
+    pub paste_automatically: bool,
+    pub skip_sensitive: bool,
+    /// Application identifiers (bundle ids, or executable names on Windows).
+    pub excluded_apps: Vec<String>,
+    /// Regular expressions; text matching any of them is not recorded.
+    pub ignore_patterns: Vec<String>,
+    pub clear_on_quit: bool,
+    pub sort: Sort,
+    pub clipboard_hotkey: Option<Hotkey>,
+    pub notes_hotkey: Option<Hotkey>,
+    /// The panel tab last shown: true for Clipboard History.
+    pub shows_clipboard: bool,
+}
+
+/// Password managers are never recorded unless the user removes them from the list.
+fn default_excluded_apps() -> Vec<String> {
+    let apps: &[&str] = if cfg!(windows) {
+        &["1password.exe", "bitwarden.exe", "keepass.exe", "keepassxc.exe", "dashlane.exe", "lastpass.exe", "protonpass.exe"]
+    } else {
+        &[
+            "com.apple.keychainaccess",
+            "com.apple.Passwords",
+            "com.1password.1password",
+            "com.agilebits.onepassword7",
+            "com.bitwarden.desktop",
+            "org.keepassxc.keepassxc",
+        ]
+    };
+    apps.iter().map(|a| (*a).to_owned()).collect()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            clipboard_enabled: false,
+            paused: false,
+            max_items: 200,
+            keep_days: 0,
+            paste_automatically: false,
+            skip_sensitive: true,
+            excluded_apps: default_excluded_apps(),
+            ignore_patterns: Vec::new(),
+            clear_on_quit: false,
+            sort: Sort::LastCopied,
+            // kVK_ANSI_V and kVK_ANSI_N.
+            clipboard_hotkey: Some(Hotkey::standard("V", 9)),
+            notes_hotkey: Some(Hotkey::standard("N", 45)),
+            shows_clipboard: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_private_and_older_files_still_load() {
+        let s = Settings::default();
+        assert!(!s.clipboard_enabled && s.skip_sensitive && !s.paste_automatically);
+        assert!(!s.excluded_apps.is_empty());
+        let partial: Settings = serde_json::from_str(r#"{"max_items": 50, "unknown": 1}"#).unwrap();
+        assert_eq!(partial.max_items, 50);
+        assert_eq!(partial.clipboard_hotkey, s.clipboard_hotkey);
+    }
+
+    #[test]
+    fn shows_shortcuts() {
+        let hotkey = Hotkey::standard("V", 9);
+        assert_eq!(hotkey.display(), if cfg!(windows) { "Ctrl+Alt+V" } else { "\u{2303}\u{2318}V" });
+        assert!(hotkey.is_usable());
+    }
+}
