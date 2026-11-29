@@ -76,6 +76,7 @@ pub enum Tab {
     Notes,
     Clipboard,
     System,
+    Recorder,
     Other,
 }
 

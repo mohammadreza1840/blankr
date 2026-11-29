@@ -26,11 +26,14 @@ const RADIUS: f64 = 16.0;
 /// Above ordinary windows and full-screen apps, like a menu.
 const LEVEL: isize = 25;
 const TAB_WIDTH: f64 = 44.0;
+/// Every tab, and the settings.
+pub const PAGES: usize = TABS.len() + 1;
 /// The tabs, in order: the page, its symbol and its name.
-const TABS: [(Page, &str, &str); 4] = [
+const TABS: [(Page, &str, &str); 5] = [
     (Page::Notes, "note.text", "Quick Notes"),
     (Page::Clipboard, "list.clipboard", "Clipboard History"),
     (Page::System, "speedometer", "System Monitor"),
+    (Page::Recorder, "record.circle", blankr_recorder::text::TAB),
     (Page::Other, "square.grid.2x2", "Other"),
 ];
 
@@ -53,7 +56,7 @@ pub struct PanelWindow {
     panel: Retained<Panel>,
     tabs: [Retained<IconButton>; TABS.len()],
     gear: Retained<IconButton>,
-    pages: [Retained<NSView>; 5],
+    pages: [Retained<NSView>; PAGES],
     glass: Glass,
 }
 
@@ -62,13 +65,14 @@ fn index(page: Page) -> usize {
         Page::Notes => 0,
         Page::Clipboard => 1,
         Page::System => 2,
-        Page::Other => 3,
-        Page::Settings => 4,
+        Page::Recorder => 3,
+        Page::Other => 4,
+        Page::Settings => 5,
     }
 }
 
 impl PanelWindow {
-    pub fn new(delegate: &Delegate, pages: [&NSView; 5]) -> PanelWindow {
+    pub fn new(delegate: &Delegate, pages: [&NSView; PAGES]) -> PanelWindow {
         let frame = rect(0.0, 0.0, WIDTH, HEIGHT);
         let style =
             NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView | NSWindowStyleMask::NonactivatingPanel;

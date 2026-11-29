@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/store", "crates/ui", "crates/editor", "crates/panel", "crates/panel-app", "crates/monitor"]
+members = ["crates/core", "crates/store", "crates/ui", "crates/editor", "crates/panel", "crates/panel-app", "crates/monitor", "crates/recorder"]
 
 [workspace.package]
 version = "2.0.0"
@@ -14,6 +14,7 @@ publish = false
 blankr-core = { path = "crates/core" }
 blankr-monitor = { path = "crates/monitor" }
 blankr-panel = { path = "crates/panel" }
+blankr-recorder = { path = "crates/recorder" }
 blankr-store = { path = "crates/store" }
 blankr-ui = { path = "crates/ui" }
 serde = { version = "1", features = ["derive"] }

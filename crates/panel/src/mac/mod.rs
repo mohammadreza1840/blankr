@@ -1,6 +1,7 @@
 //! The macOS menu bar helper: application lifecycle and the events that reach it.
 
 mod app;
+mod area;
 mod dismiss;
 mod history;
 mod hotkeys;
@@ -8,6 +9,7 @@ mod monitor;
 mod notes;
 mod other;
 mod pasteboard;
+mod recorder;
 mod settings;
 mod system;
 mod tools;
@@ -129,6 +131,16 @@ define_class!(
             with(App::toggle_pause);
         }
 
+        #[unsafe(method(blankrPauseCapture:))]
+        fn pause_capture(&self, _sender: Option<&AnyObject>) {
+            with(App::pause_capture);
+        }
+
+        #[unsafe(method(blankrStopCapture:))]
+        fn stop_capture(&self, _sender: Option<&AnyObject>) {
+            with(App::stop_capture);
+        }
+
         #[unsafe(method(blankrShowSettings:))]
         fn show_settings(&self, _sender: Option<&AnyObject>) {
             with(App::show_settings);
@@ -137,6 +149,7 @@ define_class!(
         #[unsafe(method(blankrSystemWillStop:))]
         fn system_will_stop(&self, _notification: &NSNotification) {
             tools::cleaning::finish();
+            with(App::stop_capture);
             with(App::flush);
         }
 
@@ -144,6 +157,8 @@ define_class!(
         #[unsafe(method(blankrScreenAway:))]
         fn screen_away(&self, _notification: &NSNotification) {
             tools::cleaning::finish();
+            // A recording is not left running behind a locked screen.
+            with(App::stop_capture);
         }
 
         #[unsafe(method(applicationDidChangeScreenParameters:))]

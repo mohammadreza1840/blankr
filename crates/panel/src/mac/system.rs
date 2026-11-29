@@ -80,6 +80,10 @@ pub fn set_open_at_login(open: bool) -> Result<(), String> {
     result.map_err(|e| e.localizedDescription().to_string())
 }
 
+pub fn open_screen_recording_settings() {
+    open_settings("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+}
+
 pub fn open_login_settings() {
     open_settings("x-apple.systempreferences:com.apple.LoginItems-Settings.extension");
 }

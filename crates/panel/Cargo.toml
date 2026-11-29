@@ -8,11 +8,12 @@ publish.workspace = true
 [features]
 # Lets automated tests use a private clipboard and open the panel without taking focus.
 # Never enabled in releases.
-test-hooks = ["blankr-ui/test-hooks"]
+test-hooks = ["blankr-recorder/test-hooks", "blankr-ui/test-hooks"]
 
 [dependencies]
 blankr-core.workspace = true
 blankr-monitor.workspace = true
+blankr-recorder.workspace = true
 blankr-store.workspace = true
 blankr-ui.workspace = true
 
@@ -23,6 +24,7 @@ objc2-app-kit.workspace = true
 objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 block2.workspace = true
+dispatch2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 serde_json.workspace = true

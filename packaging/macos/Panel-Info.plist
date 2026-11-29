@@ -32,6 +32,8 @@
 	<true/>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>blankr. saves your screen recordings to the Desktop.</string>
 	<key>NSPasteboardUsageDescription</key>
 	<string>blankr. keeps the clipboard history you switch on, on this Mac only.</string>
 	<key>NSHumanReadableCopyright</key>

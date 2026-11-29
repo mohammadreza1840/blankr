@@ -1,29 +1,35 @@
 //! The helper's state and what ties its parts together.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 
 use blankr_core::VERSION;
 #[cfg(feature = "test-hooks")]
 use blankr_core::theme::Appearance;
 use blankr_core::theme::{Look, glass};
 use blankr_core::tools::{Id, Note, Tool};
+use blankr_recorder::session::{Folders, Notice, Phase, Session};
+use blankr_recorder::{Area, Display, Event, format_elapsed};
 use blankr_store::privacy::{self, TextRules};
 use blankr_store::{Clipboard, Hotkey, Notes, Settings, Tab, now};
 use blankr_ui::mac::{
     Prefs, after, bundle_id, data_directory, mtm, ns, observe, post, rect, symbol, timer, use_appearance,
+    user_directory,
 };
 use blankr_ui::{keys, messages, product, save_look, saved_look};
+use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{Message, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSApplication, NSBundleImageExtension, NSControlStateValueOn, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSFontWeightRegular, NSImage, NSMenu, NSMenuItem, NSRunningApplication,
-    NSStatusBar, NSStatusItem, NSView, NSWindow,
+    NSAccessibility, NSAlert, NSApplication, NSBundleImageExtension, NSCellImagePosition, NSColor,
+    NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFont, NSFontWeightMedium,
+    NSFontWeightRegular, NSImage, NSMenu, NSMenuItem, NSRunningApplication, NSScreen, NSSquareStatusItemLength,
+    NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSView, NSWindow,
 };
-use objc2_foundation::{NSBundle, NSPoint, NSProcessInfo, NSSize, NSTimer};
+use objc2_foundation::{NSBundle, NSNumber, NSPoint, NSProcessInfo, NSSearchPathDirectory, NSSize, NSString, NSTimer};
 
 use super::Delegate;
+use super::area::Picker;
 use super::dismiss;
 use super::history::HistoryView;
 use super::hotkeys::Hotkeys;
@@ -31,22 +37,28 @@ use super::monitor::SystemView;
 use super::notes::NotesView;
 use super::other::OtherView;
 use super::pasteboard::Monitor;
+use super::recorder::{self, RecorderView};
 use super::settings::SettingsView;
 use super::system;
 use super::tools;
-use super::window::{PanelWindow, menu_bar_edit_commands};
+use super::window::{PAGES, PanelWindow, menu_bar_edit_commands};
 
 const POLL_SECONDS: f64 = 0.5;
 const MENU_BAR_ICON: f64 = 20.0;
 const HOUSEKEEPING_SECONDS: f64 = 3600.0;
 const SHOW_CLIPBOARD_HOTKEY: u32 = 1;
 const SHOW_NOTES_HOTKEY: u32 = 2;
+/// How often the running time is brought up to date.
+const CAPTURE_TICK: f64 = 0.5;
+/// The settings key under which the recorder remembers "entire screen" or "area".
+const CAPTURE_AREA: &str = "recorder.area";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Notes,
     Clipboard,
     System,
+    Recorder,
     Other,
     Settings,
 }
@@ -57,6 +69,7 @@ impl Page {
             Tab::Notes => Page::Notes,
             Tab::Clipboard => Page::Clipboard,
             Tab::System => Page::System,
+            Tab::Recorder => Page::Recorder,
             Tab::Other => Page::Other,
         }
     }
@@ -67,6 +80,7 @@ impl Page {
             Page::Notes => Some(Tab::Notes),
             Page::Clipboard => Some(Tab::Clipboard),
             Page::System => Some(Tab::System),
+            Page::Recorder => Some(Tab::Recorder),
             Page::Other => Some(Tab::Other),
             Page::Settings => None,
         }
@@ -96,6 +110,7 @@ pub struct Ui {
     pub notes: NotesView,
     pub history: HistoryView,
     pub system: SystemView,
+    pub recorder: RecorderView,
     pub other: OtherView,
     pub settings: SettingsView,
 }
@@ -125,6 +140,13 @@ pub struct App {
     tools: Vec<Box<dyn Tool>>,
     /// Why a utility could not be switched on, until it is tried again.
     tool_notes: RefCell<Vec<(Id, Note)>>,
+    /// The screen recording under way, and how the last one ended.
+    capture: RefCell<Session>,
+    /// The screen chosen to record, if not the main one.
+    capture_screen: Cell<Option<u64>>,
+    /// The overlay in which an area is being chosen.
+    picker: RefCell<Option<Picker>>,
+    capture_timer: RefCell<Option<Retained<NSTimer>>>,
 }
 
 /// What the command line asked to show: `--show <tab or "">`.
@@ -154,6 +176,21 @@ fn menu_bar_icon() -> Option<Retained<NSImage>> {
 pub fn quit_title() -> String {
     let product = product();
     if product.has_editor { format!("Quit {} Menu Bar", product.name) } else { format!("Quit {}", product.name) }
+}
+
+/// Where recordings are made and where they end up.
+fn capture_folders() -> Folders {
+    let desktop = user_directory(NSSearchPathDirectory::DesktopDirectory).unwrap_or_else(data_directory);
+    Folders { work: blankr_recorder::work_folder(&data_directory()), desktop }
+}
+
+/// The AppKit screen for a display's number.
+fn screen_of(display: u64) -> Option<Retained<NSScreen>> {
+    let key = NSString::from_str("NSScreenNumber");
+    NSScreen::screens(mtm()).iter().find(|screen| {
+        let number = screen.deviceDescription().objectForKey(&key).and_then(|n| n.downcast::<NSNumber>().ok());
+        number.is_some_and(|n| u64::from(n.unsignedIntValue()) == display)
+    })
 }
 
 fn report(what: &str, error: &blankr_store::Error) {
@@ -195,7 +232,7 @@ impl App {
         let settings =
             notes.saved_settings().ok().flatten().unwrap_or_else(|| Settings::first(product().shifted_shortcuts));
         let page = Page::of(settings.tab);
-        let status = NSStatusBar::systemStatusBar().statusItemWithLength(objc2_app_kit::NSSquareStatusItemLength);
+        let status = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
         Some(App {
             delegate: delegate.retain(),
             notes,
@@ -217,6 +254,10 @@ impl App {
             modal: Cell::new(false),
             tools: tools::all(),
             tool_notes: RefCell::new(Vec::new()),
+            capture: RefCell::default(),
+            capture_screen: Cell::new(None),
+            picker: RefCell::new(None),
+            capture_timer: RefCell::new(None),
         })
     }
 
@@ -236,6 +277,12 @@ impl App {
         self.register_hotkeys();
         self.update_polling();
         self.housekeeping();
+        // Anything an earlier run was still recording when it died.
+        blankr_recorder::recover_later(&capture_folders(), |event| {
+            DispatchQueue::main().exec_async(move || {
+                super::with(|app| app.capture_event(event));
+            });
+        });
         timer(HOUSEKEEPING_SECONDS, true, || {
             super::with(App::housekeeping);
         });
@@ -278,10 +325,20 @@ impl App {
             }
         });
         #[cfg(feature = "test-hooks")]
+        observe("testCapture", |command| {
+            super::with(|app| app.test_capture(&command));
+        });
+        #[cfg(feature = "test-hooks")]
         observe("testSnapshot", |path| {
             super::with(|app| {
                 let Some(ui) = app.ui.get() else { return };
-                if path.ends_with("-page.png") {
+                if path.ends_with("-picker.png") {
+                    if let Some(picker) = app.picker.borrow().as_ref() {
+                        blankr_ui::mac::snapshot(picker.view(), &path);
+                    }
+                } else if path.ends_with("-recorder.png") {
+                    blankr_ui::mac::snapshot(ui.recorder.page(), &path);
+                } else if path.ends_with("-page.png") {
                     blankr_ui::mac::snapshot(ui.system.page(), &path);
                 } else if let Some(view) = ui.window.window().contentView() {
                     blankr_ui::mac::snapshot(&view, &path);
@@ -324,6 +381,9 @@ impl App {
         for tool in &self.tools {
             tool.stop();
         }
+        // A recording under way is saved first.
+        self.picker.take();
+        self.capture.borrow_mut().finish_before_quitting();
         self.flush();
         if self.settings().clear_on_quit
             && let Err(e) = self.history.borrow().clear(false)
@@ -628,6 +688,180 @@ impl App {
         }
     }
 
+    // Screen Recorder
+
+    pub fn capture(&self) -> Ref<'_, Session> {
+        self.capture.borrow()
+    }
+
+    pub fn capture_area_mode(&self) -> bool {
+        self.settings.borrow().tool_choices.get(CAPTURE_AREA) == Some(&1)
+    }
+
+    pub fn set_capture_area_mode(&self, area: bool) {
+        self.change_settings(|s| {
+            s.tool_choices.insert(CAPTURE_AREA.to_owned(), u32::from(area));
+        });
+        self.refresh_recorder();
+    }
+
+    /// The screen that will be recorded.
+    pub fn capture_display<'a>(&self, displays: &'a [Display]) -> Option<&'a Display> {
+        let chosen = self.capture_screen.get();
+        let found = displays.iter().find(|d| Some(d.id) == chosen);
+        found.or_else(|| displays.iter().find(|d| d.main)).or_else(|| displays.first())
+    }
+
+    pub fn set_capture_display(&self, index: usize) {
+        self.capture_screen.set(blankr_recorder::displays().get(index).map(|d| d.id));
+        self.refresh_recorder();
+    }
+
+    pub fn record_pressed(&self) {
+        if self.capture.borrow().busy() || self.picker.borrow().is_some() {
+            return;
+        }
+        if !blankr_recorder::allowed() {
+            blankr_recorder::ask_permission();
+            self.capture.borrow_mut().set_notice(Some(Notice::Permission));
+            return self.refresh_recorder();
+        }
+        let displays = blankr_recorder::displays();
+        let Some(display) = self.capture_display(&displays).cloned() else { return };
+        if self.capture_area_mode() {
+            self.choose_area(display);
+        } else {
+            self.begin_capture(&display, None);
+        }
+    }
+
+    fn choose_area(&self, display: Display) {
+        let Some(screen) = screen_of(display.id) else { return };
+        let scale = f64::from(display.width) / screen.frame().size.width;
+        // The panel steps aside while the area is chosen.
+        self.hide();
+        let picker = Picker::open(&screen, scale, move |corners| {
+            super::with(|app| app.area_chosen(&display, scale, corners));
+        });
+        *self.picker.borrow_mut() = Some(picker);
+    }
+
+    fn area_chosen(&self, display: &Display, scale: f64, corners: Option<(NSPoint, NSPoint)>) {
+        drop(self.picker.take());
+        let area = corners.and_then(|(a, b)| {
+            let pixels = |p: NSPoint| (p.x * scale, p.y * scale);
+            Area::between(pixels(a), pixels(b), (display.width, display.height))
+        });
+        match area {
+            Some(area) => self.begin_capture(display, Some(area)),
+            None => self.show(Page::Recorder),
+        }
+    }
+
+    fn begin_capture(&self, display: &Display, area: Option<Area>) {
+        // Out of the way of what is being recorded.
+        self.hide();
+        self.capture.borrow_mut().start(product().name, &capture_folders(), display, area, |event| {
+            super::with(|app| app.capture_event(event));
+        });
+        if !self.capture.borrow().busy() {
+            self.show(Page::Recorder);
+        }
+        self.capture_changed();
+    }
+
+    pub fn pause_capture(&self) {
+        self.capture.borrow_mut().pause_or_resume();
+        self.capture_changed();
+    }
+
+    pub fn stop_capture(&self) {
+        self.capture.borrow_mut().stop();
+        self.capture_changed();
+    }
+
+    pub fn capture_event(&self, event: Event) {
+        let ended = matches!(event, Event::Saved(_) | Event::Failed(_));
+        #[cfg(feature = "test-hooks")]
+        eprintln!("recorder: {event:?}");
+        self.capture.borrow_mut().handle(event);
+        self.capture_changed();
+        // Say where the video went, also when the recording ended by itself.
+        if ended {
+            self.show(Page::Recorder);
+        }
+    }
+
+    pub fn reveal_capture(&self) {
+        if let Some(Notice::Saved(video) | Notice::Recovered(video)) = self.capture.borrow().notice() {
+            recorder::reveal(video);
+        }
+    }
+
+    /// The recording started, paused, resumed or ended.
+    fn capture_changed(&self) {
+        let running = matches!(self.capture.borrow().phase(), Phase::Starting | Phase::Recording | Phase::Paused);
+        let mut timer_slot = self.capture_timer.borrow_mut();
+        if running && timer_slot.is_none() {
+            let ticking = timer(CAPTURE_TICK, true, || {
+                super::with(App::capture_tick);
+            });
+            ticking.setTolerance(CAPTURE_TICK / 5.0);
+            *timer_slot = Some(ticking);
+        } else if !running && let Some(old) = timer_slot.take() {
+            old.invalidate();
+        }
+        drop(timer_slot);
+        self.update_status_icon();
+        self.refresh_recorder();
+    }
+
+    fn capture_tick(&self) {
+        self.update_status_icon();
+        if let Some(ui) = self.ui.get() {
+            ui.recorder.tick(&self.capture.borrow());
+        }
+    }
+
+    fn refresh_recorder(&self) {
+        if self.page.get() == Page::Recorder
+            && let Some(ui) = self.ui.get()
+        {
+            ui.recorder.rebuild(self);
+        }
+    }
+
+    /// Drives the recorder as the pointer would, since tests must not take it over:
+    /// "record", "pause", "stop", "mode:area", "drag:x1,y1,x2,y2" or "confirm".
+    #[cfg(feature = "test-hooks")]
+    fn test_capture(&self, command: &str) {
+        match command.split_once(':').unwrap_or((command, "")) {
+            ("record", _) => self.record_pressed(),
+            ("pause", _) => self.pause_capture(),
+            ("stop", _) => self.stop_capture(),
+            ("mode", which) => self.set_capture_area_mode(which == "area"),
+            ("drag", corners) => {
+                let c: Vec<f64> = corners.split(',').filter_map(|n| n.parse().ok()).collect();
+                if let (Some(picker), [x1, y1, x2, y2]) = (self.picker.borrow().as_ref(), &c[..]) {
+                    picker.test_drag(NSPoint::new(*x1, *y1), NSPoint::new(*x2, *y2));
+                }
+            }
+            ("confirm", _) => {
+                if let Some(picker) = self.picker.borrow().as_ref() {
+                    picker.test_confirm();
+                }
+            }
+            _ => eprintln!("unknown recorder command {command}"),
+        }
+        let capture = self.capture.borrow();
+        eprintln!(
+            "recorder {command}: {:?}, {}, notice {:?}",
+            capture.phase(),
+            format_elapsed(capture.elapsed()),
+            capture.notice()
+        );
+    }
+
     // Shortcuts
 
     fn register_hotkeys(&self) {
@@ -733,8 +967,15 @@ impl App {
 
     fn update_status_icon(&self) {
         let Some(button) = self.status.button(mtm()) else { return };
+        if self.show_capture_in_menu_bar(&button) {
+            return;
+        }
         let settings = self.settings();
         let paused = settings.clipboard_enabled && settings.paused;
+        self.status.setLength(NSSquareStatusItemLength);
+        button.setTitle(&ns(""));
+        button.setImagePosition(NSCellImagePosition::ImageOnly);
+        button.setContentTintColor(None);
         button.setImage(menu_bar_icon().as_deref());
         button.setAppearsDisabled(paused);
         let name = product().name;
@@ -748,6 +989,33 @@ impl App {
         button.setAccessibilityLabel(Some(&ns(name)));
     }
 
+    /// While recording, the menu bar shows a red dot and the time instead of the icon.
+    fn show_capture_in_menu_bar(&self, button: &NSStatusBarButton) -> bool {
+        let capture = self.capture.borrow();
+        let phase = capture.phase();
+        if phase == Phase::Ready {
+            return false;
+        }
+        let paused = phase == Phase::Paused;
+        let name = if paused { "pause.circle.fill" } else { "record.circle.fill" };
+        // SAFETY: AppKit's weight constant.
+        let weight = unsafe { NSFontWeightMedium };
+        let time = format_elapsed(capture.elapsed());
+        self.status.setLength(NSVariableStatusItemLength);
+        button.setImage(symbol(name, 15.0, weight).as_deref());
+        button.setImagePosition(NSCellImagePosition::ImageLeading);
+        let tint = if paused { NSColor::systemOrangeColor() } else { NSColor::systemRedColor() };
+        button.setContentTintColor(Some(&tint));
+        // Digits of one width, so the menu bar doesn't shift every second.
+        button.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(12.0, weight)));
+        button.setTitle(&ns(&format!(" {time}")));
+        button.setAppearsDisabled(false);
+        let state = if paused { "recording paused" } else { "recording the screen" };
+        button.setToolTip(Some(&ns(&format!("{} \u{2014} {state}", product().name))));
+        button.setAccessibilityLabel(Some(&ns(&format!("{}, {state}, {time}", product().name))));
+        true
+    }
+
     pub fn status_clicked(&self) {
         let event = NSApplication::sharedApplication(mtm()).currentEvent();
         let secondary = event.is_some_and(|e| {
@@ -759,6 +1027,8 @@ impl App {
         }
         if self.ui.get().is_some_and(|ui| ui.window.visible()) {
             self.hide();
+        } else if self.capture.borrow().busy() {
+            self.show(Page::Recorder);
         } else {
             self.show(self.page.get());
         }
@@ -776,6 +1046,15 @@ impl App {
                 item
             }
         };
+        let capture = self.capture.borrow().phase();
+        if matches!(capture, Phase::Starting | Phase::Recording | Phase::Paused) {
+            item("Stop Recording", sel!(blankrStopCapture:));
+            if capture != Phase::Starting {
+                let title = if capture == Phase::Paused { "Resume Recording" } else { "Pause Recording" };
+                item(title, sel!(blankrPauseCapture:));
+            }
+            menu.addItem(&NSMenuItem::separatorItem(mtm()));
+        }
         if product().has_editor {
             item(&format!("Open {}", product().name), sel!(blankrOpenEditor:));
         }
@@ -808,11 +1087,13 @@ impl App {
         }
         self.ui.get_or_init(|| {
             let (notes, history) = (NotesView::new(), HistoryView::new());
-            let (system, other, settings) = (SystemView::new(), OtherView::new(), SettingsView::new());
-            let pages: [&NSView; 5] = [&notes.view, &history.view, &system.view, &other.view, &settings.view];
+            let (system, recorder) = (SystemView::new(), RecorderView::new());
+            let (other, settings) = (OtherView::new(), SettingsView::new());
+            let pages: [&NSView; PAGES] =
+                [&notes.view, &history.view, &system.view, &recorder.view, &other.view, &settings.view];
             let window = PanelWindow::new(&self.delegate, pages);
             window.set_transparency(self.look.get().transparency);
-            Ui { window, notes, history, system, other, settings }
+            Ui { window, notes, history, system, recorder, other, settings }
         })
     }
 
@@ -826,6 +1107,7 @@ impl App {
             "notes" => Page::Notes,
             "clipboard" => Page::Clipboard,
             "system" => Page::System,
+            "recorder" => Page::Recorder,
             "other" => Page::Other,
             "settings" => Page::Settings,
             _ => self.page.get(),
@@ -885,6 +1167,7 @@ impl App {
                 ui.history.focus();
             }
             Page::System => ui.system.start(),
+            Page::Recorder => ui.recorder.rebuild(self),
             Page::Other => ui.other.rebuild(self),
             Page::Settings => ui.settings.rebuild(self),
         }
@@ -1043,7 +1326,7 @@ impl App {
                             self.choose(id, Choice::Standard);
                         }
                     }
-                    Page::System | Page::Other | Page::Settings => {}
+                    Page::System | Page::Recorder | Page::Other | Page::Settings => {}
                 }
                 return true;
             }
