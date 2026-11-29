@@ -66,6 +66,8 @@ jobs:
         run: |
           record=target/debug/examples/record.exe
           "$record" "$RUNNER_TEMP/screen" screen
+          # The window test reads colors from videos; make sure that works here.
+          "$record" "$RUNNER_TEMP/screen/Desktop/test recording 2026-01-02 at 03.04.05.mp4" pixel 1 0.5 0.5
           "$record" "$RUNNER_TEMP/area" area
           "$record" "$RUNNER_TEMP/die" die && exit 1
           "$record" "$RUNNER_TEMP/die" recover

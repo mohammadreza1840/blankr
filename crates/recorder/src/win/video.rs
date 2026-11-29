@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+#[cfg(feature = "test-hooks")]
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFByteStream, IMFSinkWriter, IMFSourceReader, MF_ACCESSMODE_READWRITE, MF_FILEFLAGS_NONE,
     MF_MPEG4SINK_MOOV_BEFORE_MDAT, MF_MT_FRAME_SIZE, MF_OPENMODE_DELETE_IF_EXIST, MF_PD_DURATION,
@@ -161,9 +163,11 @@ fn read_pixel(video: &Path, seconds: f64, x: f64, y: f64) -> Result<(u8, u8, u8)
         // The last picture that begins no later than the moment asked for.
         let until = (seconds * 1e7) as i64;
         let mut shown = None;
+        let mut decodes = 0u32;
         loop {
             let (mut flags, mut at, mut sample) = (0u32, 0i64, None);
             step("decoding", reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)))?;
+            decodes += 1;
             if let Some(sample) = sample {
                 if at > until && shown.is_some() {
                     break;
@@ -177,7 +181,9 @@ fn read_pixel(video: &Path, seconds: f64, x: f64, y: f64) -> Result<(u8, u8, u8)
                 break;
             }
         }
-        let buffer = step("gathering the picture", shown.ok_or_else(Error::empty)?.ConvertToContiguousBuffer())?;
+        let failed = |why: String| Error::new(E_FAIL, why);
+        let shown = shown.ok_or_else(|| failed(format!("no picture in {decodes} reads")))?;
+        let buffer = step("gathering the picture", shown.ConvertToContiguousBuffer())?;
         let (column, row) = ((x * f64::from(width - 1)) as isize, (y * f64::from(height - 1)) as isize);
         let color = |at: *const u8| (*at.add(2), *at.add(1), *at);
         // Through the two-dimensional interface the first row is the top one.
@@ -192,10 +198,12 @@ fn read_pixel(video: &Path, seconds: f64, x: f64, y: f64) -> Result<(u8, u8, u8)
         let stride = decoded.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(width as i32 * 4, |s| s as i32);
         let from_top = if stride < 0 { height as isize - 1 - row } else { row };
         let place = from_top * (stride as isize).abs() + column * 4;
-        let (mut start, mut length) = (std::ptr::null_mut(), 0u32);
-        buffer.Lock(&mut start, None, Some(&mut length))?;
-        let found = (place + 4 <= length as isize).then(|| color(start.offset(place)));
+        let (mut start, mut room, mut length) = (std::ptr::null_mut(), 0u32, 0u32);
+        buffer.Lock(&mut start, Some(&mut room), Some(&mut length))?;
+        let found = (place >= 0 && place + 4 <= room as isize).then(|| color(start.offset(place)));
         buffer.Unlock()?;
-        found.ok_or_else(Error::empty)
+        found.ok_or_else(|| {
+            failed(format!("byte {place} of {length} (room {room}), {width} x {height}, rows {stride} apart"))
+        })
     }
 }
