@@ -836,13 +836,14 @@ impl App {
     }
 
     /// Drives the recorder as the pointer would, since tests must not take it over:
-    /// "record", "pause", "stop", "mode:area", "drag:x1,y1,x2,y2" or "confirm".
+    /// "record", "pause", "stop", "mode:area", "drag:x1,y1,x2,y2", "confirm" or "show".
     #[cfg(feature = "test-hooks")]
     fn test_capture(&self, command: &str) {
         match command.split_once(':').unwrap_or((command, "")) {
             ("record", _) => self.record_pressed(),
             ("pause", _) => self.pause_capture(),
             ("stop", _) => self.stop_capture(),
+            ("show", _) => self.show(Page::Recorder),
             ("mode", which) => self.set_capture_area_mode(which == "area"),
             ("drag", corners) => {
                 let c: Vec<f64> = corners.split(',').filter_map(|n| n.parse().ok()).collect();
