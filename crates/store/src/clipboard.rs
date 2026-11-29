@@ -40,8 +40,9 @@ const SCHEMA: Schema = Schema {
 pub const MAX_ITEM_BYTES: usize = 20_000_000;
 const MAX_TITLE_CHARS: usize = 500;
 const MAX_SEARCH_CHARS: usize = 20_000;
-/// Letters offered as pin shortcuts. Those used by editing commands are left out.
-const PIN_LETTERS: &str = "bdefghijklmnorstuy";
+/// Letters offered as pin shortcuts. Those used by editing commands and "new note" are
+/// left out.
+const PIN_LETTERS: &str = "bdefghijklmorstuy";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

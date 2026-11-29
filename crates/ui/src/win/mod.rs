@@ -13,7 +13,7 @@ mod window;
 
 use std::path::PathBuf;
 
-pub use draw::{Align, Canvas, Font, Image, icon_font, text_height, text_width};
+pub use draw::{Align, Canvas, Encoding, Font, Image, convert_image, icon_font, text_height, text_width};
 pub use ipc::{listen, observe, post, running};
 pub use prefs::Prefs;
 pub use timer::{Debounce, after, every, stop_timer};

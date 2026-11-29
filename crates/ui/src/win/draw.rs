@@ -23,10 +23,12 @@ use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, HDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_ContainerFormatBmp, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
+    IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
+    WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, STREAM_SEEK_END, STREAM_SEEK_SET};
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, HICON};
 use windows::core::{HSTRING, Interface, w};
 
@@ -200,6 +202,63 @@ impl Image {
             source.GetSize(&mut width, &mut height).ok()?;
             Some(Image { source, width, height })
         }
+    }
+}
+
+/// The picture formats [`convert_image`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    Png,
+    Bmp,
+}
+
+/// Rewrites a picture (any format Windows reads) as PNG or BMP, shrunk to fit inside
+/// `limit` if given. Returns the new file and the original's size in pixels.
+pub fn convert_image(data: &[u8], encoding: Encoding, limit: Option<(u32, u32)>) -> Option<(Vec<u8>, (u32, u32))> {
+    let factory = imaging()?;
+    // SAFETY: every stream reads from or writes to memory that outlives it here.
+    unsafe {
+        let input = factory.CreateStream().ok()?;
+        input.InitializeFromMemory(data).ok()?;
+        let decoder = factory.CreateDecoderFromStream(&input, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut width, mut height) = (0, 0);
+        frame.GetSize(&mut width, &mut height).ok()?;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let mut source: IWICBitmapSource = frame.cast().ok()?;
+        if let Some((most_wide, most_high)) = limit {
+            let scale = (f64::from(most_wide) / f64::from(width)).min(f64::from(most_high) / f64::from(height));
+            if scale < 1.0 {
+                let shrunk = |side: u32| (f64::from(side) * scale).round().max(1.0) as u32;
+                let scaler = factory.CreateBitmapScaler().ok()?;
+                scaler.Initialize(&source, shrunk(width), shrunk(height), WICBitmapInterpolationModeFant).ok()?;
+                source = scaler.cast().ok()?;
+            }
+        }
+        let output = SHCreateMemStream(None)?;
+        let container = match encoding {
+            Encoding::Png => &GUID_ContainerFormatPng,
+            Encoding::Bmp => &GUID_ContainerFormatBmp,
+        };
+        let encoder = factory.CreateEncoder(container, std::ptr::null()).ok()?;
+        encoder.Initialize(&output, WICBitmapEncoderNoCache).ok()?;
+        let mut target = None;
+        encoder.CreateNewFrame(&mut target, std::ptr::null_mut()).ok()?;
+        let target = target?;
+        target.Initialize(None).ok()?;
+        target.WriteSource(&source, std::ptr::null()).ok()?;
+        target.Commit().ok()?;
+        encoder.Commit().ok()?;
+        let mut length = 0;
+        output.Seek(0, STREAM_SEEK_END, Some(&mut length)).ok()?;
+        output.Seek(0, STREAM_SEEK_SET, None).ok()?;
+        let mut out = vec![0u8; usize::try_from(length).ok()?];
+        let mut read = 0;
+        output.Read(out.as_mut_ptr().cast(), u32::try_from(out.len()).ok()?, Some(&mut read)).ok().ok()?;
+        out.truncate(read as usize);
+        Some((out, (width, height)))
     }
 }
 

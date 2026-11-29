@@ -173,6 +173,13 @@ impl RichEdit {
         edit
     }
 
+    /// One style for all the text, as in Notepad. Only while the control is empty.
+    pub fn use_plain_text(&self) {
+        const EM_SETTEXTMODE: u32 = WM_USER + 89;
+        const TM_PLAINTEXT: usize = 1;
+        send(self.hwnd, EM_SETTEXTMODE, TM_PLAINTEXT, 0);
+    }
+
     pub fn paste_plain(&self) {
         if !self.read_only() {
             send(self.hwnd, EM_PASTESPECIAL, CF_UNICODETEXT, 0);

@@ -90,6 +90,10 @@ impl Keys {
         self.0.len() == wanted.len() && wanted.iter().all(|k| self.0.contains(k))
     }
 
+    pub fn contains(&self, code: u32) -> bool {
+        self.0.contains(&code)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
