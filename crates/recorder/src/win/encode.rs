@@ -17,15 +17,15 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
     MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SA_D3D11_BINDFLAGS, MF_SA_D3D11_USAGE, MF_SINK_WRITER_D3D_MANAGER,
     MF_TRANSCODE_CONTAINERTYPE, MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFCreateSinkWriterFromURL, MFCreateVideoSampleAllocatorEx, MFMediaType_Video,
-    MFTranscodeContainerType_FMPEG4, MFVideoFormat_ARGB32, MFVideoFormat_H264, MFVideoFormat_RGB32,
-    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
-    eAVEncH264VProfile_High,
+    MFCreateSample, MFCreateVideoSampleAllocatorEx, MFMediaType_Video, MFTranscodeContainerType_FMPEG4,
+    MFVideoFormat_ARGB32, MFVideoFormat_H264, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
+    MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709, eAVEncH264VProfile_High,
 };
 use windows::Win32::System::Variant::VARIANT;
-use windows::core::{Error, GUID, HSTRING, Interface, Result};
+use windows::core::{Error, GUID, Interface, Result};
 
 use super::picture::{Capture, Graphics};
+use super::video::Output;
 use crate::{FRAME_RATE, bit_rate};
 
 /// How pictures reach the encoder.
@@ -50,6 +50,8 @@ pub struct Encoder {
     size: (u32, u32),
     /// The picture not yet written, because how long it lasts is not yet known.
     held: Option<(IMFSample, i64)>,
+    /// Closed last: fields are dropped in this order.
+    _file: Output,
 }
 
 fn pair(high: u32, low: u32) -> u64 {
@@ -70,8 +72,7 @@ fn video_type(format: &GUID, (width, height): (u32, u32)) -> Result<IMFMediaType
     }
 }
 
-fn writer(path: &Path, manager: Option<&IMFDXGIDeviceManager>) -> Result<IMFSinkWriter> {
-    let _ = std::fs::remove_file(path);
+fn writer(path: &Path, manager: Option<&IMFDXGIDeviceManager>) -> Result<(Output, IMFSinkWriter)> {
     // SAFETY: attributes of the documented types.
     unsafe {
         let mut attributes: Option<IMFAttributes> = None;
@@ -85,7 +86,9 @@ fn writer(path: &Path, manager: Option<&IMFDXGIDeviceManager>) -> Result<IMFSink
         if let Some(manager) = manager {
             attributes.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, manager)?;
         }
-        MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes)
+        let file = Output::create(path)?;
+        let writer = file.writer(&attributes)?;
+        Ok((file, writer))
     }
 }
 
@@ -107,7 +110,11 @@ fn stream(writer: &IMFSinkWriter, input: &IMFMediaType, size: (u32, u32)) -> Res
     }
 }
 
-fn textures(graphics: &Graphics, path: &Path, size: (u32, u32)) -> Result<(IMFSinkWriter, Route)> {
+/// A writer ready for pictures, the file it writes and how pictures reach it. The
+/// file comes first so that, if setting up fails part way, the writer goes before it.
+type Ready = (Output, IMFSinkWriter, Route);
+
+fn textures(graphics: &Graphics, path: &Path, size: (u32, u32)) -> Result<Ready> {
     // SAFETY: the manager is given the device it will share; the allocator is created,
     // given the manager and initialised before use.
     unsafe {
@@ -115,7 +122,7 @@ fn textures(graphics: &Graphics, path: &Path, size: (u32, u32)) -> Result<(IMFSi
         MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
         let manager = manager.ok_or_else(Error::empty)?;
         manager.ResetDevice(&graphics.device, token)?;
-        let writer = writer(path, Some(&manager))?;
+        let (file, writer) = writer(path, Some(&manager))?;
         let input = video_type(&MFVideoFormat_ARGB32, size)?;
         stream(&writer, &input, size)?;
         let mut allocator = std::ptr::null_mut();
@@ -128,12 +135,12 @@ fn textures(graphics: &Graphics, path: &Path, size: (u32, u32)) -> Result<(IMFSi
         attributes.SetUINT32(&MF_SA_D3D11_BINDFLAGS, D3D11_BIND_RENDER_TARGET.0 as u32)?;
         attributes.SetUINT32(&MF_SA_D3D11_USAGE, 0)?;
         allocator.InitializeSampleAllocatorEx(2, 12, &attributes, &input)?;
-        Ok((writer, Route::Textures(allocator)))
+        Ok((file, writer, Route::Textures(allocator)))
     }
 }
 
-fn memory(graphics: &Graphics, path: &Path, (width, height): (u32, u32)) -> Result<(IMFSinkWriter, Route)> {
-    let writer = writer(path, None)?;
+fn memory(graphics: &Graphics, path: &Path, (width, height): (u32, u32)) -> Result<Ready> {
+    let (file, writer) = writer(path, None)?;
     let input = video_type(&MFVideoFormat_RGB32, (width, height))?;
     // SAFETY: attributes of the documented types.
     unsafe {
@@ -154,7 +161,7 @@ fn memory(graphics: &Graphics, path: &Path, (width, height): (u32, u32)) -> Resu
         graphics.device.CreateTexture2D(&description, None, Some(&mut readable))?;
     }
     let readable = readable.ok_or_else(Error::empty)?;
-    Ok((writer, Route::Memory { drawn, readable }))
+    Ok((file, writer, Route::Memory { drawn, readable }))
 }
 
 fn controls(writer: &IMFSinkWriter) -> Option<ICodecAPI> {
@@ -169,12 +176,12 @@ fn controls(writer: &IMFSinkWriter) -> Option<ICodecAPI> {
 impl Encoder {
     pub fn new(graphics: &Graphics, path: &Path, size: (u32, u32)) -> Result<Encoder> {
         let direct = if graphics.video { textures(graphics, path, size).ok() } else { None };
-        let (writer, route) = match direct {
+        let (file, writer, route) = match direct {
             Some(ready) => ready,
             None => memory(graphics, path, size)?,
         };
         let controls = controls(&writer);
-        Ok(Encoder { writer, controls, key_frame: 0, route, size, held: None })
+        Ok(Encoder { writer, controls, key_frame: 0, route, size, held: None, _file: file })
     }
 
     /// Adds the newest picture at `at` from the start.

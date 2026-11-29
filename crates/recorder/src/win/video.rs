@@ -2,21 +2,59 @@
 //! saying what a video holds.
 
 use std::path::Path;
-use std::time::Duration;
 
-use windows::Win32::Foundation::{E_ACCESSDENIED, ERROR_SHARING_VIOLATION};
 use windows::Win32::Media::MediaFoundation::{
-    IMFAttributes, IMFSourceReader, MF_MPEG4SINK_MOOV_BEFORE_MDAT, MF_MT_FRAME_SIZE, MF_PD_DURATION,
+    IMFAttributes, IMFByteStream, IMFSinkWriter, IMFSourceReader, MF_ACCESSMODE_READWRITE, MF_FILEFLAGS_NONE,
+    MF_MPEG4SINK_MOOV_BEFORE_MDAT, MF_MT_FRAME_SIZE, MF_OPENMODE_DELETE_IF_EXIST, MF_PD_DURATION,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_TRANSCODE_CONTAINERTYPE, MFCreateAttributes, MFCreateSinkWriterFromURL, MFCreateSourceReaderFromURL,
-    MFTranscodeContainerType_MPEG4,
+    MF_TRANSCODE_CONTAINERTYPE, MFCreateAttributes, MFCreateFile, MFCreateSinkWriterFromURL,
+    MFCreateSourceReaderFromURL, MFTranscodeContainerType_MPEG4,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt64;
-use windows::core::{Error, HSTRING, Result};
+use windows::core::{Error, HSTRING, PCWSTR, Result};
 
 use super::Media;
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+/// A file being written. Writers don't let go of a file they opened themselves when
+/// they are released, so the program opens each one and closes it. Whatever writes
+/// to it must be dropped first.
+pub(super) struct Output(IMFByteStream);
+
+impl Output {
+    pub(super) fn create(path: &Path) -> Result<Output> {
+        let path = HSTRING::from(path.as_os_str());
+        // SAFETY: creates a local file.
+        let file =
+            unsafe { MFCreateFile(MF_ACCESSMODE_READWRITE, MF_OPENMODE_DELETE_IF_EXIST, MF_FILEFLAGS_NONE, &path)? };
+        Ok(Output(file))
+    }
+
+    /// A writer into this file; `attributes` say what kind of file to make.
+    pub(super) fn writer(&self, attributes: &IMFAttributes) -> Result<IMFSinkWriter> {
+        // SAFETY: the stream stays open until this is dropped.
+        unsafe { MFCreateSinkWriterFromURL(PCWSTR::null(), &self.0, attributes) }
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        // SAFETY: nothing is written after this.
+        let _ = unsafe { self.0.Close() };
+    }
+}
+
+/// Says which step of saving failed, in test builds.
+fn step<T>(name: &str, result: Result<T>) -> Result<T> {
+    #[cfg(feature = "test-hooks")]
+    if let Err(error) = &result {
+        eprintln!("saving: {name}: {error}");
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = name;
+    result
+}
 
 fn open(path: &Path) -> Result<IMFSourceReader> {
     // SAFETY: opens a local file.
@@ -30,46 +68,35 @@ pub fn recover(unfinished: &Path, video: &Path) -> std::result::Result<(), Strin
     copy(unfinished, video).map_err(|e| format!("The recording couldn\u{2019}t be read ({}).", e.message()))
 }
 
-/// Opens a recording just written, giving whatever still holds it a moment to let go.
-fn open_when_free(path: &Path) -> Result<IMFSourceReader> {
-    let busy = [E_ACCESSDENIED, ERROR_SHARING_VIOLATION.to_hresult()];
-    for _ in 0..30 {
-        match open(path) {
-            Err(error) if busy.contains(&error.code()) => std::thread::sleep(Duration::from_millis(100)),
-            other => return other,
-        }
-    }
-    open(path)
-}
-
 fn copy(from: &Path, to: &Path) -> Result<()> {
-    let reader = open_when_free(from)?;
+    let reader = step("opening the recording", open(from))?;
     // SAFETY: the source's own format is used for the stream on both sides, so the
     // writer copies the samples as they are.
     unsafe {
-        let kind = reader.GetNativeMediaType(VIDEO, 0)?;
+        let kind = step("reading its format", reader.GetNativeMediaType(VIDEO, 0))?;
         let mut attributes: Option<IMFAttributes> = None;
         MFCreateAttributes(&mut attributes, 2)?;
         let attributes = attributes.ok_or_else(Error::empty)?;
         attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
         // The index at the front, so the video starts at once when sent over the web.
         attributes.SetUINT32(&MF_MPEG4SINK_MOOV_BEFORE_MDAT, 1)?;
-        let writer = MFCreateSinkWriterFromURL(&HSTRING::from(to.as_os_str()), None, &attributes)?;
-        let stream = writer.AddStream(&kind)?;
-        writer.SetInputMediaType(stream, &kind, None)?;
-        writer.BeginWriting()?;
+        let file = step("creating the video", Output::create(to))?;
+        let writer = step("creating the writer", file.writer(&attributes))?;
+        let stream = step("adding the pictures", writer.AddStream(&kind))?;
+        step("describing them", writer.SetInputMediaType(stream, &kind, None))?;
+        step("beginning", writer.BeginWriting())?;
         let mut copied = 0u32;
         loop {
             let (mut flags, mut sample) = (0u32, None);
             if let Err(error) = reader.ReadSample(VIDEO, 0, None, Some(&mut flags), None, Some(&mut sample)) {
                 // A recording cut off by a crash ends in an incomplete piece.
                 if copied == 0 {
-                    return Err(error);
+                    return step("reading a picture", Err(error));
                 }
                 break;
             }
             if let Some(sample) = sample {
-                writer.WriteSample(stream, &sample)?;
+                step("writing a picture", writer.WriteSample(stream, &sample))?;
                 copied += 1;
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
@@ -79,7 +106,10 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
         if copied == 0 {
             return Err(Error::empty());
         }
-        writer.Finalize()
+        let finished = step("finishing", writer.Finalize());
+        // Before the file it writes to is closed.
+        drop(writer);
+        finished
     }
 }
 
