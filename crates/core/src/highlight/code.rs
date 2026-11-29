@@ -264,9 +264,11 @@ fn interpolated(lang: &Lang, s: &str, start: usize, quote: &Quote, base: usize, 
                 _ => None,
             };
             if let Some((inner, end)) = nested {
-                out.push(base + segment, base + j, Role::String);
+                // "${" and "}" belong to the string; "$(" and ")" in shells are punctuation.
+                let (head, tail) = if shell { (j, end + 1) } else { (inner, end) };
+                out.push(base + segment, base + head, Role::String);
                 scan_at(lang, &s[inner..end], base + inner, out, depth + 1);
-                segment = end + 1;
+                segment = tail;
                 j = end + 1;
                 continue;
             }
@@ -391,7 +393,7 @@ fn scan_at(lang: &Lang, s: &str, base: usize, out: &mut Spans, depth: u8) {
         let rest = &b[i..];
 
         // A script's "#!" line, and PHP's opening and closing tags.
-        if i == 0 && rest.starts_with(b"#!") && lang.line_comments.contains(&"#") {
+        if i == 0 && rest.starts_with(b"#!") && lang.names.starts_with("bash") {
             let j = line_end(b, i);
             out.push(base, base + j, Role::Meta);
             i = j;

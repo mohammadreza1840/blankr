@@ -1,0 +1,18 @@
+[package]
+name = "blankr-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+blankr-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true
+objc2-quartz-core.workspace = true
+objc2-core-foundation.workspace = true
+block2.workspace = true
+dispatch2.workspace = true

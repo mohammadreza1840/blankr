@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Builds Blankr.app (and, with --dmg, the disk image) into dist/.
+#
+#   scripts/build-macos.sh                 this Mac's processor only (fast)
+#   scripts/build-macos.sh --universal     Apple silicon and Intel
+#   scripts/build-macos.sh --universal --dmg
+#
+# BLANKR_BUNDLE_ID builds a separate test copy that shares nothing with the installed app.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+UNIVERSAL=0
+DMG=0
+for argument in "$@"; do
+  case "$argument" in
+    --universal) UNIVERSAL=1 ;;
+    --dmg) DMG=1 ;;
+    *) echo "unknown option: $argument" >&2; exit 2 ;;
+  esac
+done
+
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+BUILD="${BLANKR_BUILD:-10}"
+BUNDLE_ID="${BLANKR_BUNDLE_ID:-com.blankr.app}"
+export MACOSX_DEPLOYMENT_TARGET=13.0
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+DIST="$ROOT/dist"
+APP="$DIST/Blankr.app"
+
+if [[ $UNIVERSAL == 1 ]]; then
+  TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
+else
+  TARGETS=("$(rustc -vV | sed -n 's/^host: //p')")
+fi
+for target in "${TARGETS[@]}"; do
+  cargo build --release --locked --target "$target" --bins
+done
+
+# One executable per program, holding every requested processor type.
+combine() {
+  local name="$1" output="$2" inputs=()
+  for target in "${TARGETS[@]}"; do inputs+=("$TARGET_DIR/$target/release/$name"); done
+  lipo -create "${inputs[@]}" -output "$output"
+}
+
+# Fills in an Info.plist template.
+plist() {
+  sed -e "s/__BUNDLE_ID__/$2/" -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" "$1" > "$3"
+  plutil -lint -s "$3"
+}
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+combine blankr "$APP/Contents/MacOS/Blankr"
+plist packaging/macos/Info.plist "$BUNDLE_ID" "$APP/Contents/Info.plist"
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+xcrun actool assets/macos/Assets.xcassets --compile "$APP/Contents/Resources" --platform macosx \
+  --minimum-deployment-target "$MACOSX_DEPLOYMENT_TARGET" --app-icon AppIcon \
+  --output-partial-info-plist "$TARGET_DIR/icon.plist" > /dev/null
+[[ -f THIRD_PARTY_NOTICES.md ]] && cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+
+# The menu bar helper lives inside the app, where macOS looks for login items.
+if [[ -f packaging/macos/Panel-Info.plist ]]; then
+  HELPER="$APP/Contents/Library/LoginItems/BlankrPanel.app"
+  mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Resources"
+  combine blankr-panel "$HELPER/Contents/MacOS/BlankrPanel"
+  plist packaging/macos/Panel-Info.plist "$BUNDLE_ID.panel" "$HELPER/Contents/Info.plist"
+  cp "$APP/Contents/Resources/AppIcon.icns" "$HELPER/Contents/Resources/"
+  codesign --force --sign - --timestamp=none "$HELPER"
+fi
+codesign --force --sign - --timestamp=none "$APP"
+codesign --verify --deep --strict "$APP"
+echo "Built $APP ($VERSION)"
+
+if [[ $DMG == 1 ]]; then
+  STAGE="$(mktemp -d)"
+  trap 'rm -rf "$STAGE"' EXIT
+  ditto "$APP" "$STAGE/Blankr.app"
+  ln -s /Applications "$STAGE/Applications"
+  IMAGE="$DIST/Blankr-$VERSION-macOS.dmg"
+  rm -f "$IMAGE"
+  hdiutil create -quiet -volname "Blankr." -srcfolder "$STAGE" -ov -format UDZO -imagekey zlib-level=9 "$IMAGE"
+  cp "$IMAGE" "$DIST/Blankr-macOS.dmg"
+  ls -lh "$IMAGE"
+fi

@@ -1,0 +1,3 @@
+# Link only the system libraries that are actually used, so the apps load less at launch.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "link-arg=-Wl,-dead_strip_dylibs"]
