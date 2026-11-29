@@ -1031,6 +1031,29 @@ try {
         }
         Panel-Send "testCapture" "mode:whole"
 
+        # A video that can't be saved is kept, to be saved at the next start. A file
+        # stands where the Desktop folder was.
+        Panel-Send "showPanel" "recorder"
+        Press $window "Record"
+        Check (Wait-For { [Native]::Shown("Blankr.Indicator") -ne [IntPtr]::Zero } 15) "recording starts again"
+        $indicator = [Native]::Shown("Blankr.Indicator")
+        Rest 3
+        $aside = "$desktopFolder aside"
+        Rename-Item $desktopFolder $aside
+        try {
+            Set-Content $desktopFolder "in the way"
+            Press $indicator "Stop"
+            Check (Wait-For { [bool](Lines "panel" "recorder: Failed") } 45) "the panel says it couldn't be saved"
+            Window-Shot $window "panel-recorder-failed"
+            $unfinished = @(Get-ChildItem (Join-Path $data "Recordings in progress") -ErrorAction SilentlyContinue)
+            Check ($unfinished.Count -eq 1) "and keeps the recording ($($unfinished.Count) kept)"
+            Rest 3
+            $measurements.Add("After a video that couldn't be saved: $(Memory $panel)")
+        } finally {
+            if (Test-Path $desktopFolder -PathType Leaf) { Remove-Item $desktopFolder -Force }
+            Rename-Item $aside $desktopFolder
+        }
+
         # Closed again, the panel leaves nothing behind on the screen. Another program
         # records it, so this is what is really shown, not what the panel leaves out.
         if ($RecorderTool -and $open) {
@@ -1068,11 +1091,18 @@ try {
     } catch { Stopped "Idle and quitting" $_ }
 
     try {
+        $before = Videos
+        $kept = @(Get-ChildItem (Join-Path $data "Recordings in progress") -ErrorAction SilentlyContinue)
         $panel = Start-Program $panelProgram @("--show", "settings") "panel-restart"
         Check (Wait-For { (Panel-Window) -ne [IntPtr]::Zero }) "the helper starts again"
         $window = Panel-Window
         Rest 1.5
         Check ((Pixel $window 12 12) -eq "255,255,255") "the chosen theme is back after a restart"
+        if ($kept.Count -gt 0) {
+            $video = New-Video $before
+            Check ([bool]$video) "and the video that couldn't be saved is saved now"
+            if ($video) { Check ((Video-Facts $video).Seconds -gt 2) "all of it" }
+        }
         Panel-Send "testTheme" "system"
         Panel-Send "quitPanel" "update"
         Check ($panel.WaitForExit(10000)) "and quits again"
