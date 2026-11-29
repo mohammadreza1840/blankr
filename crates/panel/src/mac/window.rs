@@ -44,7 +44,7 @@ pub struct PanelWindow {
     panel: Retained<Panel>,
     tabs: Retained<NSSegmentedControl>,
     gear: Retained<IconButton>,
-    pages: [Retained<NSView>; 3],
+    pages: [Retained<NSView>; 4],
     /// The window's own color, thinned to let the blurred background through.
     tint: Retained<Backdrop>,
 }
@@ -53,12 +53,13 @@ fn index(page: Page) -> usize {
     match page {
         Page::Notes => 0,
         Page::Clipboard => 1,
-        Page::Settings => 2,
+        Page::Other => 2,
+        Page::Settings => 3,
     }
 }
 
 impl PanelWindow {
-    pub fn new(delegate: &Delegate, pages: [&NSView; 3]) -> PanelWindow {
+    pub fn new(delegate: &Delegate, pages: [&NSView; 4]) -> PanelWindow {
         let frame = rect(0.0, 0.0, WIDTH, HEIGHT);
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::FullSizeContentView
@@ -114,7 +115,7 @@ impl PanelWindow {
         );
         blur.addSubview(&root);
         let header = Backdrop::new(None, &[Edge::Bottom]);
-        let labels = NSArray::from_retained_slice(&[ns("Quick Notes"), ns("Clipboard")]);
+        let labels = NSArray::from_retained_slice(&[ns("Quick Notes"), ns("Clipboard"), ns("Other")]);
         // SAFETY: the delegate implements the action and outlives the control.
         let tabs = unsafe {
             NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
@@ -159,6 +160,7 @@ impl PanelWindow {
         self.tabs.setSelectedSegment(match page {
             Page::Notes => 0,
             Page::Clipboard => 1,
+            Page::Other => 2,
             Page::Settings => -1,
         });
         self.gear.set_active(page == Page::Settings);

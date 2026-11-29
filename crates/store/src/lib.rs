@@ -11,7 +11,7 @@ pub mod settings;
 
 pub use clipboard::{Clip, Clipboard, Item, Kind};
 pub use notes::{Note, Notes};
-pub use settings::{Hotkey, Settings, Sort};
+pub use settings::{Hotkey, Settings, Sort, Tab};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

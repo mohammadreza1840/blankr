@@ -3,8 +3,9 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
 use blankr_core::VERSION;
+use blankr_core::tools::{Id, Note, Tool};
 use blankr_store::privacy::{self, TextRules};
-use blankr_store::{Clipboard, Hotkey, Notes, Settings, now};
+use blankr_store::{Clipboard, Hotkey, Notes, Settings, Tab, now};
 use blankr_ui::mac::{Prefs, after, data_directory, editor_id, mtm, ns, observe, post, rect, set_dark_mode, symbol, timer};
 use blankr_ui::{PANEL_SUFFIX, keys, messages};
 use objc2::rc::Retained;
@@ -13,7 +14,7 @@ use objc2::{Message, sel};
 use objc2_app_kit::{
     NSBundleImageExtension,
     NSAccessibility, NSAlert, NSApplication, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSFontWeightRegular, NSImage, NSMenu, NSMenuItem, NSRunningApplication, NSStatusBar, NSStatusItem, NSWindow,
+    NSFontWeightRegular, NSImage, NSMenu, NSMenuItem, NSRunningApplication, NSStatusBar, NSStatusItem, NSView, NSWindow,
 };
 use objc2_foundation::{NSBundle, NSPoint, NSProcessInfo, NSSize, NSTimer};
 
@@ -21,9 +22,11 @@ use super::Delegate;
 use super::history::HistoryView;
 use super::hotkeys::Hotkeys;
 use super::notes::NotesView;
+use super::other::OtherView;
 use super::pasteboard::Monitor;
 use super::settings::SettingsView;
 use super::system;
+use super::tools;
 use super::window::{PanelWindow, menu_bar_edit_commands};
 
 const POLL_SECONDS: f64 = 0.5;
@@ -36,7 +39,28 @@ const SHOW_NOTES_HOTKEY: u32 = 2;
 pub enum Page {
     Notes,
     Clipboard,
+    Other,
     Settings,
+}
+
+impl Page {
+    fn of(tab: Tab) -> Page {
+        match tab {
+            Tab::Notes => Page::Notes,
+            Tab::Clipboard => Page::Clipboard,
+            Tab::Other => Page::Other,
+        }
+    }
+
+    /// The tab to remember; settings are not one.
+    fn tab(self) -> Option<Tab> {
+        match self {
+            Page::Notes => Some(Tab::Notes),
+            Page::Clipboard => Some(Tab::Clipboard),
+            Page::Other => Some(Tab::Other),
+            Page::Settings => None,
+        }
+    }
 }
 
 /// Which shortcut is being recorded.
@@ -61,6 +85,7 @@ pub struct Ui {
     pub window: PanelWindow,
     pub notes: NotesView,
     pub history: HistoryView,
+    pub other: OtherView,
     pub settings: SettingsView,
 }
 
@@ -83,6 +108,9 @@ pub struct App {
     ignore_next: Cell<bool>,
     /// A file chooser is open, so the panel's keyboard commands are off.
     modal: Cell<bool>,
+    tools: Vec<Box<dyn Tool>>,
+    /// Why a utility could not be switched on, until it is tried again.
+    tool_notes: RefCell<Vec<(Id, Note)>>,
 }
 
 /// What the command line asked to show: `--show <tab or "">`.
@@ -145,7 +173,7 @@ impl App {
             }
         };
         let settings = notes.settings().unwrap_or_default();
-        let page = if settings.shows_clipboard { Page::Clipboard } else { Page::Notes };
+        let page = Page::of(settings.tab);
         let status = NSStatusBar::systemStatusBar().statusItemWithLength(objc2_app_kit::NSSquareStatusItemLength);
         Some(App {
             delegate: delegate.retain(),
@@ -164,6 +192,8 @@ impl App {
             recording: Cell::new(None),
             ignore_next: Cell::new(false),
             modal: Cell::new(false),
+            tools: tools::all(),
+            tool_notes: RefCell::new(Vec::new()),
         })
     }
 
@@ -196,6 +226,8 @@ impl App {
         observe("testKey", |key| {
             super::with(|app| app.test_key(&key));
         });
+        #[cfg(feature = "test-hooks")]
+        observe("testExitKeys", |held| tools::cleaning::test_exit_keys(held == "1"));
         if let Some(tab) = requested_tab() {
             // After launching has settled, so the panel can take the keyboard.
             after(0.1, move || {
@@ -226,6 +258,10 @@ impl App {
     }
 
     pub fn will_quit(&self) {
+        // Input and sleep go back to normal before anything else.
+        for tool in &self.tools {
+            tool.stop();
+        }
         self.flush();
         if self.settings().clear_on_quit
             && let Err(e) = self.history.borrow().clear(false)
@@ -454,6 +490,48 @@ impl App {
         self.refresh_history();
     }
 
+    // Utilities
+
+    fn tool(&self, id: Id) -> Option<&dyn Tool> {
+        self.tools.iter().find(|t| t.id() == id).map(|t| &**t)
+    }
+
+    pub fn tool_on(&self, id: Id) -> bool {
+        self.tool(id).is_some_and(Tool::is_on)
+    }
+
+    pub fn tool_note(&self, id: Id) -> Option<Note> {
+        self.tool_notes.borrow().iter().find(|(t, _)| *t == id).map(|(_, note)| note.clone())
+    }
+
+    pub fn set_tool(&self, id: Id, on: bool) {
+        let Some(tool) = self.tool(id) else { return };
+        self.tool_notes.borrow_mut().retain(|(t, _)| *t != id);
+        if !on {
+            tool.stop();
+        } else if let Err(note) = tool.start(&self.settings().tool_choices) {
+            self.tool_notes.borrow_mut().push((id, note));
+        }
+        self.tools_changed();
+    }
+
+    pub fn set_tool_choice(&self, key: &str, value: u32) {
+        self.change_settings(|s| {
+            s.tool_choices.insert(key.to_owned(), value);
+        });
+        self.tools_changed();
+    }
+
+    /// A utility was switched, by the user or by itself.
+    pub fn tools_changed(&self) {
+        self.update_status_icon();
+        if self.page.get() == Page::Other
+            && let Some(ui) = self.ui.get()
+        {
+            ui.other.rebuild(self);
+        }
+    }
+
     // Shortcuts
 
     fn register_hotkeys(&self) {
@@ -563,7 +641,12 @@ impl App {
         let paused = settings.clipboard_enabled && settings.paused;
         button.setImage(menu_bar_icon().as_deref());
         button.setAppearsDisabled(paused);
-        let help = if paused { "Blankr. \u{2014} clipboard recording paused" } else { "Blankr. quick notes and clipboard" };
+        let help = match (self.tool_on(Id::KeepAwake), paused) {
+            (true, true) => "Blankr. \u{2014} Keep Awake on, clipboard recording paused",
+            (true, false) => "Blankr. \u{2014} Keep Awake is on",
+            (false, true) => "Blankr. \u{2014} clipboard recording paused",
+            (false, false) => "Blankr. quick notes, clipboard and utilities",
+        };
         button.setToolTip(Some(&ns(help)));
         button.setAccessibilityLabel(Some(&ns("Blankr.")));
     }
@@ -604,6 +687,13 @@ impl App {
                 pause.setState(NSControlStateValueOn);
             }
         }
+        menu.addItem(&NSMenuItem::separatorItem(mtm()));
+        let awake = item("Keep Awake", sel!(blankrToggleKeepAwake:));
+        if self.tool_on(Id::KeepAwake) {
+            awake.setState(NSControlStateValueOn);
+        }
+        item("Start Cleaning Mode", sel!(blankrStartCleaning:));
+        menu.addItem(&NSMenuItem::separatorItem(mtm()));
         item("Settings\u{2026}", sel!(blankrShowSettings:));
         menu.addItem(&NSMenuItem::separatorItem(mtm()));
         let quit = item("Quit Blankr. Menu Bar", sel!(terminate:));
@@ -618,9 +708,11 @@ impl App {
             return ui;
         }
         let ui = self.ui.get_or_init(|| {
-            let (notes, history, settings) = (NotesView::new(), HistoryView::new(), SettingsView::new());
-            let window = PanelWindow::new(&self.delegate, [&notes.view, &history.view, &settings.view]);
-            Ui { window, notes, history, settings }
+            let (notes, history) = (NotesView::new(), HistoryView::new());
+            let (other, settings) = (OtherView::new(), SettingsView::new());
+            let pages: [&NSView; 4] = [&notes.view, &history.view, &other.view, &settings.view];
+            let window = PanelWindow::new(&self.delegate, pages);
+            Ui { window, notes, history, other, settings }
         });
         self.apply_transparency(&self.settings());
         ui
@@ -638,6 +730,7 @@ impl App {
         let page = match tab {
             "notes" => Page::Notes,
             "clipboard" => Page::Clipboard,
+            "other" => Page::Other,
             "settings" => Page::Settings,
             _ => self.page.get(),
         };
@@ -664,8 +757,8 @@ impl App {
                 self.flush();
             }
         }
-        if page != Page::Settings {
-            self.change_settings(|s| s.shows_clipboard = page == Page::Clipboard);
+        if let Some(tab) = page.tab() {
+            self.change_settings(|s| s.tab = tab);
         }
         self.ui().window.show_page(page);
     }
@@ -682,12 +775,17 @@ impl App {
                 ui.history.refresh(self);
                 ui.history.focus();
             }
+            Page::Other => ui.other.rebuild(self),
             Page::Settings => ui.settings.rebuild(self),
         }
     }
 
     pub fn tab_chosen(&self) {
-        let page = if self.ui().window.selected_tab() == 1 { Page::Clipboard } else { Page::Notes };
+        let page = match self.ui().window.selected_tab() {
+            1 => Page::Clipboard,
+            2 => Page::Other,
+            _ => Page::Notes,
+        };
         self.switch_to(page);
         self.load_page(page, false);
     }
@@ -698,8 +796,7 @@ impl App {
 
     pub fn toggle_settings(&self) {
         if self.page.get() == Page::Settings {
-            let back = if self.settings().shows_clipboard { Page::Clipboard } else { Page::Notes };
-            self.show(back);
+            self.show(Page::of(self.settings().tab));
         } else {
             self.show(Page::Settings);
         }
@@ -843,7 +940,7 @@ impl App {
                             self.choose(id, Choice::Standard);
                         }
                     }
-                    Page::Settings => {}
+                    Page::Other | Page::Settings => {}
                 }
                 return true;
             }

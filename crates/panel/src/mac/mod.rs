@@ -4,9 +4,11 @@ mod app;
 mod history;
 mod hotkeys;
 mod notes;
+mod other;
 mod pasteboard;
 mod settings;
 mod system;
+mod tools;
 mod window;
 
 use std::cell::OnceCell;
@@ -14,15 +16,18 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use app::App;
+use blankr_core::tools::Id;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent, NSEventMask, NSWindow,
-    NSWindowDelegate, NSWorkspace, NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification,
+    NSWindowDelegate, NSWorkspace, NSWorkspaceScreensDidSleepNotification,
+    NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillPowerOffNotification,
+    NSWorkspaceWillSleepNotification,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
+use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSObject, NSObjectProtocol};
 
 thread_local! {
     static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
@@ -103,6 +108,25 @@ define_class!(
             with(App::new_note);
         }
 
+        #[unsafe(method(blankrToggleKeepAwake:))]
+        fn toggle_keep_awake(&self, _sender: Option<&AnyObject>) {
+            with(|app| app.set_tool(Id::KeepAwake, !app.tool_on(Id::KeepAwake)));
+        }
+
+        #[unsafe(method(blankrStartCleaning:))]
+        fn start_cleaning(&self, _sender: Option<&AnyObject>) {
+            // After the menu has closed.
+            blankr_ui::mac::after(0.2, || {
+                with(|app| {
+                    app.set_tool(Id::Cleaning, true);
+                    // A reason it couldn't start is shown on the Other tab.
+                    if app.tool_note(Id::Cleaning).is_some() {
+                        app.show_named("other");
+                    }
+                });
+            });
+        }
+
         #[unsafe(method(blankrTogglePause:))]
         fn toggle_pause(&self, _sender: Option<&AnyObject>) {
             with(App::toggle_pause);
@@ -115,7 +139,19 @@ define_class!(
 
         #[unsafe(method(blankrSystemWillStop:))]
         fn system_will_stop(&self, _notification: &NSNotification) {
+            tools::cleaning::finish();
             with(App::flush);
+        }
+
+        // The screen locking, sleeping or changing hands.
+        #[unsafe(method(blankrScreenAway:))]
+        fn screen_away(&self, _notification: &NSNotification) {
+            tools::cleaning::finish();
+        }
+
+        #[unsafe(method(applicationDidChangeScreenParameters:))]
+        fn screens_changed(&self, _notification: &NSNotification) {
+            tools::cleaning::screens_changed();
         }
     }
 );
@@ -126,6 +162,14 @@ fn observe_system(delegate: &Delegate) {
     unsafe {
         for name in [NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification] {
             center.addObserver_selector_name_object(delegate, sel!(blankrSystemWillStop:), Some(name), None);
+        }
+        for name in [NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification] {
+            center.addObserver_selector_name_object(delegate, sel!(blankrScreenAway:), Some(name), None);
+        }
+        let system_wide = NSDistributedNotificationCenter::defaultCenter();
+        for name in ["com.apple.screenIsLocked", "com.apple.screensaver.didstart"] {
+            let name = blankr_ui::mac::ns(name);
+            system_wide.addObserver_selector_name_object(delegate, sel!(blankrScreenAway:), Some(&name), None);
         }
     }
 }

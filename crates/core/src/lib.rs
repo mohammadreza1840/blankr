@@ -10,6 +10,7 @@ pub mod naming;
 pub mod session;
 pub mod text;
 pub mod theme;
+pub mod tools;
 pub mod workspace;
 pub mod zoom;
 

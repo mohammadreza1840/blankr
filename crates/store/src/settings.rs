@@ -1,6 +1,8 @@
 //! Choices made in the panel. Stored as JSON, so new options default sensibly after an
 //! update.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// A global shortcut: modifier keys plus one key, named as on the keyboard ("V", "N").
@@ -62,6 +64,14 @@ pub enum Sort {
     MostCopied,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tab {
+    #[default]
+    Notes,
+    Clipboard,
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -82,8 +92,10 @@ pub struct Settings {
     pub sort: Sort,
     pub clipboard_hotkey: Option<Hotkey>,
     pub notes_hotkey: Option<Hotkey>,
-    /// The panel tab last shown: true for Clipboard History.
-    pub shows_clipboard: bool,
+    /// The panel tab last shown.
+    pub tab: Tab,
+    /// Choices made for the utilities on the "Other" tab, by option key.
+    pub tool_choices: BTreeMap<String, u32>,
     /// How see-through the panel's background is, from 0 (solid) to 100 percent.
     pub transparency: u8,
 }
@@ -128,7 +140,8 @@ impl Default for Settings {
             // kVK_ANSI_V and kVK_ANSI_N.
             clipboard_hotkey: Some(Hotkey::standard("V", 9)),
             notes_hotkey: Some(Hotkey::standard("N", 45)),
-            shows_clipboard: false,
+            tab: Tab::Notes,
+            tool_choices: BTreeMap::new(),
             transparency: 0,
         }
     }
