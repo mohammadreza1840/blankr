@@ -51,7 +51,7 @@ Status of each feature. Update this when something is verified.
 | Windows installer: install, update, uninstall | | n/a | ✓ | SmartScreen on a real PC |
 | buddi, the panel on its own, beside or without blankr. | ✓ (separate names, data, shortcuts) | ✓ | buddi's own workflow | Both installed on one computer |
 
-The "Win CI" column describes what the script checks. It counts only once the workflow has passed on GitHub.
+The "Win CI" column describes what the script checks; it passes on GitHub for the code on `main`. A build machine has one virtual screen and no hardware video encoder, so a real PC is still worth a try.
 
 ## Known differences on Windows
 
