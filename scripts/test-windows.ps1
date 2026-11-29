@@ -100,6 +100,11 @@ public static class Native {
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr extra);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr extra);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, uint which, out int value, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern int GetClassName(IntPtr window, StringBuilder name, int length);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -189,6 +194,28 @@ public static class Native {
     public static string ClassAt(int x, int y) {
         Point point = new Point { X = x, Y = y };
         return ClassOf(GetAncestor(WindowFromPoint(point), 2));
+    }
+
+    // Every top-level window shown over a point of the screen, from the front, for
+    // saying what a screenshot holds.
+    public static string Over(int x, int y) {
+        StringBuilder all = new StringBuilder();
+        EnumWindows((window, extra) => {
+            Rect area;
+            GetWindowRect(window, out area);
+            if (IsWindowVisible(window) && x >= area.Left && x < area.Right && y >= area.Top && y < area.Bottom) {
+                uint process, affinity;
+                int cloaked;
+                GetWindowThreadProcessId(window, out process);
+                GetWindowDisplayAffinity(window, out affinity);
+                DwmGetWindowAttribute(window, 14, out cloaked, 4);
+                all.AppendFormat("[{0} of {1}, {2}x{3} at {4},{5}, styles {6:X8}, affinity {7}, cloaked {8}] ",
+                    ClassOf(window), process, area.Right - area.Left, area.Bottom - area.Top, area.Left, area.Top,
+                    GetWindowLong(window, -20), affinity, cloaked);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return all.ToString();
     }
 
     // A real click of the left mouse button.
@@ -998,6 +1025,7 @@ try {
         Raise $choices
         Rest 0.5
         Screenshot "recorder-area"
+        Note "recorder-area, over 800,600: $([Native]::Over(800, 600))"
         Check ([Native]::ClassAt(420, 280) -eq "Blankr.Area") "clicks inside the area stay with the picker"
         $before = Videos
         Press $choices "Record"
@@ -1009,6 +1037,7 @@ try {
         Raise $indicator
         Rest 0.5
         Screenshot "recorder-indicator"
+        Note "recorder-indicator, over 800,600: $([Native]::Over(800, 600))"
         Press $indicator "Stop"
         $video = New-Video $before
         Check ([bool]$video) "and saved"
