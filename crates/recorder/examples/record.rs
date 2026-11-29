@@ -41,6 +41,25 @@ fn check(video: &Path, size: (u32, u32), seconds: std::ops::Range<f64>) {
     }
 }
 
+/// The names of an MP4's outermost parts, for saying what a file left behind holds.
+fn parts(file: &Path) -> String {
+    let Ok(bytes) = std::fs::read(file) else { return "unreadable".to_owned() };
+    let (mut at, mut names) = (0usize, Vec::new());
+    while let Some(header) = bytes.get(at..at + 8) {
+        names.push(String::from_utf8_lossy(&header[4..]).into_owned());
+        let mut size = u64::from(u32::from_be_bytes([header[0], header[1], header[2], header[3]]));
+        if size == 1 {
+            let Some(long) = bytes.get(at + 8..at + 16).and_then(|b| b.try_into().ok()) else { break };
+            size = u64::from_be_bytes(long);
+        }
+        if size < 8 {
+            break;
+        }
+        at = at.saturating_add(usize::try_from(size).unwrap_or(usize::MAX));
+    }
+    format!("{} bytes: {}", bytes.len(), names.join(" "))
+}
+
 /// Windows reports screens in their real pixels only to programs that ask.
 #[cfg(windows)]
 fn real_pixels() {
@@ -83,7 +102,15 @@ fn main() {
     std::fs::create_dir_all(&desktop).unwrap_or_else(|e| fail(e.to_string()));
 
     if what == "recover" {
-        let saved = recover_files(leftovers(&work), &desktop, recover);
+        let found = leftovers(&work);
+        for file in &found {
+            println!("left behind: {} ({})", file.display(), parts(file));
+            // Saving what was left keeps quiet about why it couldn't, so ask first.
+            if let Err(error) = recover(file, &folder.join("trial.mp4")) {
+                println!("{error}");
+            }
+        }
+        let saved = recover_files(found, &desktop, recover);
         let [video] = &saved[..] else { fail(format!("expected one recovered video, found {}", saved.len())) };
         let Some((_, _, length)) = describe(video) else { fail("the recovered video can't be read".into()) };
         println!("recovered {}: {length:.2} s", video.display());

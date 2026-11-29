@@ -60,6 +60,15 @@ jobs:
         run: cargo build --locked --features blankr-editor/test-hooks,blankr-panel/test-hooks
       - name: Build the recorder's test tool
         run: cargo build --locked -p blankr-recorder --example record --features test-hooks
+      - name: Record the screen
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          record=target/debug/examples/record.exe
+          "$record" "$RUNNER_TEMP/screen" screen
+          "$record" "$RUNNER_TEMP/area" area
+          "$record" "$RUNNER_TEMP/die" die && exit 1
+          "$record" "$RUNNER_TEMP/die" recover
       - name: Drive the app
         run: >
           pwsh scripts/test-windows.ps1 -Binaries target/debug -Output test-results

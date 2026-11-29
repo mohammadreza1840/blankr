@@ -10,17 +10,19 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_USAGE_STAGING, ID3D11Texture2D,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer, IMFAttributes, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaType, IMFSample, IMFSinkWriter,
-    IMFVideoSampleAllocatorEx, MF_E_SAMPLEALLOCATOR_EMPTY, MF_MT_ALL_SAMPLES_INDEPENDENT, MF_MT_AVG_BITRATE,
-    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
-    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SA_D3D11_BINDFLAGS,
-    MF_SA_D3D11_USAGE, MF_SINK_WRITER_D3D_MANAGER, MF_TRANSCODE_CONTAINERTYPE, MFCreateAttributes,
-    MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL,
-    MFCreateVideoSampleAllocatorEx, MFMediaType_Video, MFTranscodeContainerType_FMPEG4, MFVideoFormat_ARGB32,
-    MFVideoFormat_H264, MFVideoFormat_RGB32, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709,
-    MFVideoTransFunc_709, MFVideoTransferMatrix_BT709, eAVEncH264VProfile_High,
+    CODECAPI_AVEncVideoForceKeyFrame, ICodecAPI, IMF2DBuffer, IMFAttributes, IMFDXGIBuffer, IMFDXGIDeviceManager,
+    IMFMediaType, IMFSample, IMFSinkWriter, IMFVideoSampleAllocatorEx, MF_E_SAMPLEALLOCATOR_EMPTY, MF_LOW_LATENCY,
+    MF_MT_ALL_SAMPLES_INDEPENDENT, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
+    MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SA_D3D11_BINDFLAGS, MF_SA_D3D11_USAGE, MF_SINK_WRITER_D3D_MANAGER,
+    MF_TRANSCODE_CONTAINERTYPE, MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer,
+    MFCreateSample, MFCreateSinkWriterFromURL, MFCreateVideoSampleAllocatorEx, MFMediaType_Video,
+    MFTranscodeContainerType_FMPEG4, MFVideoFormat_ARGB32, MFVideoFormat_H264, MFVideoFormat_RGB32,
+    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
+    eAVEncH264VProfile_High,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::core::{Error, GUID, HSTRING, Interface, Result};
 
 use super::picture::{Capture, Graphics};
@@ -34,8 +36,16 @@ enum Route {
     Memory { drawn: ID3D11Texture2D, readable: ID3D11Texture2D },
 }
 
+/// How often a complete picture is asked for, in units of 100 nanoseconds. A recording
+/// cut off by a crash survives up to the last one, however still the screen was.
+const KEY_FRAME_EVERY: i64 = 20_000_000;
+
 pub struct Encoder {
     writer: IMFSinkWriter,
+    /// The encoder's own controls, where it offers them.
+    controls: Option<ICodecAPI>,
+    /// When a complete picture was last asked for.
+    key_frame: i64,
     route: Route,
     size: (u32, u32),
     /// The picture not yet written, because how long it lasts is not yet known.
@@ -65,9 +75,11 @@ fn writer(path: &Path, manager: Option<&IMFDXGIDeviceManager>) -> Result<IMFSink
     // SAFETY: attributes of the documented types.
     unsafe {
         let mut attributes: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attributes, 3)?;
+        MFCreateAttributes(&mut attributes, 4)?;
         let attributes = attributes.ok_or_else(Error::empty)?;
         attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+        // Pictures reach the file as they come, instead of waiting inside the encoder.
+        attributes.SetUINT32(&MF_LOW_LATENCY, 1)?;
         // Written in pieces: what is on disk plays even if the program dies.
         attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4)?;
         if let Some(manager) = manager {
@@ -145,6 +157,15 @@ fn memory(graphics: &Graphics, path: &Path, (width, height): (u32, u32)) -> Resu
     Ok((writer, Route::Memory { drawn, readable }))
 }
 
+fn controls(writer: &IMFSinkWriter) -> Option<ICodecAPI> {
+    let mut found = std::ptr::null_mut();
+    // SAFETY: asks for the encoder of the one stream; a pointer returned is owned.
+    unsafe {
+        writer.GetServiceForStream(0, &GUID::zeroed(), &ICodecAPI::IID, &mut found).ok()?;
+        Some(ICodecAPI::from_raw(found))
+    }
+}
+
 impl Encoder {
     pub fn new(graphics: &Graphics, path: &Path, size: (u32, u32)) -> Result<Encoder> {
         let direct = if graphics.video { textures(graphics, path, size).ok() } else { None };
@@ -152,7 +173,8 @@ impl Encoder {
             Some(ready) => ready,
             None => memory(graphics, path, size)?,
         };
-        Ok(Encoder { writer, route, size, held: None })
+        let controls = controls(&writer);
+        Ok(Encoder { writer, controls, key_frame: 0, route, size, held: None })
     }
 
     /// Adds the newest picture at `at` from the start.
@@ -172,6 +194,14 @@ impl Encoder {
 
     fn write_held(&mut self, until: i64) -> Result<()> {
         if let Some((sample, from)) = self.held.take() {
+            if from - self.key_frame >= KEY_FRAME_EVERY
+                && let Some(controls) = &self.controls
+            {
+                self.key_frame = from;
+                // SAFETY: a documented setting taking this type. An encoder that refuses
+                // it still makes complete pictures at its own pace.
+                let _ = unsafe { controls.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32)) };
+            }
             // SAFETY: the sample is complete, and the writer has begun.
             unsafe {
                 sample.SetSampleDuration((until - from).max(1))?;

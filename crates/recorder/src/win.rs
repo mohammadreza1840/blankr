@@ -292,14 +292,18 @@ impl Worker {
     }
 
     /// Closes the file and puts the video on the Desktop.
-    fn finish(&mut self, ran: Result<(), String>, request: &Request) -> Result<PathBuf, String> {
-        self.capture.close();
-        let Some(clock) = self.clock else {
+    fn finish(self, ran: Result<(), String>, request: &Request) -> Result<PathBuf, String> {
+        let Worker { mut capture, mut encoder, clock, .. } = self;
+        capture.close();
+        let Some(clock) = clock else {
+            drop(encoder);
             let _ = std::fs::remove_file(&request.unfinished);
             return Err(ran.err().unwrap_or_else(|| "It ended before the first picture was taken.".to_owned()));
         };
         // Even if closing fails, as on a full disk, the beginning stays readable.
-        let closed = self.encoder.finish(clock.elapsed(Instant::now()));
+        let closed = encoder.finish(clock.elapsed(Instant::now()));
+        // The writer keeps the file to itself until it is released.
+        drop(encoder);
         deliver(&request.unfinished, &request.finished, |from: &Path, to: &Path| recover(from, to))
             .map_err(|error| ran.err().or_else(|| closed.err().map(|e| e.message())).unwrap_or(error))
     }

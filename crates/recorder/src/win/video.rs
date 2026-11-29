@@ -2,7 +2,9 @@
 //! saying what a video holds.
 
 use std::path::Path;
+use std::time::Duration;
 
+use windows::Win32::Foundation::{E_ACCESSDENIED, ERROR_SHARING_VIOLATION};
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFSourceReader, MF_MPEG4SINK_MOOV_BEFORE_MDAT, MF_MT_FRAME_SIZE, MF_PD_DURATION,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM,
@@ -28,8 +30,20 @@ pub fn recover(unfinished: &Path, video: &Path) -> std::result::Result<(), Strin
     copy(unfinished, video).map_err(|e| format!("The recording couldn\u{2019}t be read ({}).", e.message()))
 }
 
+/// Opens a recording just written, giving whatever still holds it a moment to let go.
+fn open_when_free(path: &Path) -> Result<IMFSourceReader> {
+    let busy = [E_ACCESSDENIED, ERROR_SHARING_VIOLATION.to_hresult()];
+    for _ in 0..30 {
+        match open(path) {
+            Err(error) if busy.contains(&error.code()) => std::thread::sleep(Duration::from_millis(100)),
+            other => return other,
+        }
+    }
+    open(path)
+}
+
 fn copy(from: &Path, to: &Path) -> Result<()> {
-    let reader = open(from)?;
+    let reader = open_when_free(from)?;
     // SAFETY: the source's own format is used for the stream on both sides, so the
     // writer copies the samples as they are.
     unsafe {
