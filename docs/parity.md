@@ -16,12 +16,12 @@ Status of each feature in the Rust version. Update this when something is verifi
 | Rich text (.rtf), checklists, numbered lists | ✓ | ✓ | | Windows |
 | Markdown preview and source | ✓ | ✓ | screenshot | Windows |
 | Syntax highlighting, read-only code | ✓ | ✓ | screenshot | Windows |
-| Find and replace | | ✓ | | Windows; pinch zoom on both |
+| Find and replace | | | | Both; pinch zoom too |
 | Zoom and reading zoom | ✓ | ✓ | | Moving between screens |
-| Line numbers, copy line breaks | ✓ | ✓ | | Windows |
+| Line numbers, copy line breaks | ✓ | shown | | Both |
 | Light and dark | | ✓ | screenshot | |
 | Open With, opening files from a second launch | ✓ | ✓ | ✓ | |
-| Reading the Swift app's saved session and preferences | ✓ | ✓ | n/a | First launch on the real data |
+| Reading the Swift app's saved session and preferences | ✓ | ✓ (on a copy of real data) | n/a | First launch of the installed app |
 
 ## New in this version
 
