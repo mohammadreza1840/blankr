@@ -9,6 +9,10 @@ publish.workspace = true
 name = "blankr"
 path = "src/main.rs"
 
+[features]
+# Lets automated tests run a private copy. Never enabled in releases.
+test-hooks = ["blankr-ui/test-hooks"]
+
 [dependencies]
 blankr-core.workspace = true
 blankr-ui.workspace = true

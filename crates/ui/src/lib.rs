@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(windows)]
+pub mod win;
 
 /// The editor's identifier. The helper's is the same with [`PANEL_SUFFIX`].
 pub const APP_ID: &str = "com.blankr.app";

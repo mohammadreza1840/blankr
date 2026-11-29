@@ -8,7 +8,7 @@ publish.workspace = true
 [features]
 # Lets automated tests use a private clipboard and open the panel without taking focus.
 # Never enabled in releases.
-test-hooks = []
+test-hooks = ["blankr-ui/test-hooks"]
 
 [dependencies]
 blankr-core.workspace = true

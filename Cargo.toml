@@ -28,6 +28,11 @@ objc2-core-graphics = "0.3"
 block2 = "0.6"
 dispatch2 = "0.3"
 
+# Windows
+windows = "0.62"
+windows-core = "0.62"
+webview2-com = "0.39"
+
 # One profile for every release: small first, still fast.
 [profile.release]
 opt-level = "s"
