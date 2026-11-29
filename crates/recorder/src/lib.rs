@@ -354,7 +354,7 @@ mod tests {
         let t = LocalTime { year: 2026, month: 11, day: 3, hour: 9, minute: 5, second: 7 };
         let stem = file_stem("blankr.", t);
         assert_eq!(stem, "blankr. recording 2026-11-03 at 09.05.07");
-        let folder = std::env::temp_dir().join(format!("recorder-names-{}", std::process::id()));
+        let folder = std::env::current_exe().unwrap().with_file_name(format!("recorder-names-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let first = free_path(&folder, &stem);
         assert_eq!(first, folder.join(format!("{stem}.mp4")));
@@ -365,7 +365,8 @@ mod tests {
 
     #[test]
     fn leftovers_are_saved_once_and_kept_if_unreadable() {
-        let root = std::env::temp_dir().join(format!("recorder-leftovers-{}", std::process::id()));
+        let root =
+            std::env::current_exe().unwrap().with_file_name(format!("recorder-leftovers-{}", std::process::id()));
         let (work, desktop) = (work_folder(&root), root.join("Desktop"));
         std::fs::create_dir_all(&work).unwrap();
         std::fs::create_dir_all(&desktop).unwrap();

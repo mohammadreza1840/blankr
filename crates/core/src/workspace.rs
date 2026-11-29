@@ -431,7 +431,9 @@ pub(crate) mod tests {
     pub fn temp_dir(name: &str) -> PathBuf {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("blankr-test-{name}-{}-{n}", std::process::id()));
+        // Beside the test program, in the build folder: nothing is left elsewhere.
+        let scratch = std::env::current_exe().unwrap().with_file_name("scratch");
+        let dir = scratch.join(format!("{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -676,8 +678,10 @@ pub(crate) mod tests {
         // Same modification date: the snapshot wins.
         assert_eq!(env.open().active().content.0, "unsaved");
 
-        std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(&path, "two").unwrap();
+        // Later by more than a second, the finest step some disks record.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
         let again = env.open();
         assert_eq!(again.tabs().len(), 2);
         assert_eq!(again.tabs()[0].content.0, "two");

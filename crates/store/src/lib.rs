@@ -59,7 +59,9 @@ pub(crate) fn temp_dir(name: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("blankr-store-{name}-{}-{n}", std::process::id()));
+    // Beside the test program, in the build folder: nothing is left elsewhere.
+    let scratch = std::env::current_exe().unwrap().with_file_name("scratch");
+    let dir = scratch.join(format!("{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
