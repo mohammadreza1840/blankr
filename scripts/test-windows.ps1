@@ -430,6 +430,9 @@ function Check-Glass([IntPtr] $window, $places, [string] $name) {
         foreach ($shade in "Gray", "Red", "Lime") {
             $backdrop.BackColor = [System.Drawing.Color]::FromName($shade)
             $backdrop.Refresh()
+            # Again for each color: a window that has just come forward by itself can
+            # leave the backdrop above it.
+            Raise $window
             Rest 1.5
             $reference = $null; $worst = 0
             $seen = @(foreach ($place in $places.Keys) {
@@ -815,8 +818,13 @@ try {
             [Native]::Click($x, $y) | Out-Null
             Check (Wait-For { -not [Native]::IsWindowVisible($window) } 6) "a click on the clock closes the panel"
             Screenshot "after-clock-click"
-            [Native]::PressEscape()
+            # The clock opened Windows' own notification list, which would cover everything
+            # tested after this.
+            [Native]::Click($x, $y) | Out-Null
             Rest 1
+            [Native]::PressEscape()
+            Stop-Process -Name ShellExperienceHost -Force -ErrorAction SilentlyContinue
+            Rest 2
         } else {
             Note "this machine shows no notification area; closing on its clicks was not checked"
         }
@@ -919,7 +927,9 @@ try {
             $editor = Open-Editor @("`"$python`"", "`"$markdown`"") "editor"
             $main = $editor.MainWindowHandle
             $s = Scale $main
-            Check ([Native]::TextOf($main) -ceq "blankr.") "the window is titled blankr."
+            # The editor can be too busy starting the preview to answer at once.
+            Check (Wait-For { [Native]::TextOf($main) -ceq "blankr." }) `
+                "the window is titled blankr. (it says '$([Native]::TextOf($main))')"
             $screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
             $size = Window-Area $main
             $wide = [math]::Min([math]::Round(600 * $s), $screen.Width)

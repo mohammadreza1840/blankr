@@ -12,7 +12,7 @@ use blankr_ui::win::windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT, WPA
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL;
 use blankr_ui::win::{
     Align, Button, ButtonState, Canvas, Font, Surface, client_size, destroy, icon_font, ink, invalidate, move_window,
-    redraw_all, themed, tooltip, window_fill, window_rect,
+    redraw_all, set_window_text, themed, tooltip, window_fill, window_rect,
 };
 
 /// A command a tool button runs.
@@ -144,6 +144,11 @@ fn appearance(tool: Tool, model: &Model) -> (&'static str, bool, &'static str) {
         Appearance => ("", false, "Appearance: System, Light or Dark"),
         Info => ("\u{E946}", false, "About blankr."),
     }
+}
+
+/// A tooltip without its shortcut: the button's name.
+fn spoken(help: &str) -> &str {
+    help.split(" (").next().unwrap_or(help)
 }
 
 fn disabled(tool: Tool, model: &Model) -> bool {
@@ -313,8 +318,7 @@ impl SidePanel {
     fn button(&self, parent: HWND, tool: Tool, model: &Model) -> Button {
         let state = self.state.clone();
         let (_, _, help) = appearance(tool, model);
-        let name = help.split(" (").next().unwrap_or(help);
-        let button = Button::new(parent, name, move |canvas, pressed| {
+        let button = Button::new(parent, spoken(help), move |canvas, pressed| {
             if let Some(model) = state.model.get() {
                 paint(canvas, tool, &model, pressed);
             }
@@ -382,6 +386,8 @@ impl SidePanel {
             let help = appearance(tool, model).2;
             if previous.is_some_and(|p| appearance(tool, p).2 != help) {
                 tooltip(button.hwnd, help);
+                // Screen readers say what the button does now, not what it did at first.
+                set_window_text(button.hwnd, spoken(help));
             }
             button.set_enabled(!disabled(tool, model));
             invalidate(button.hwnd);
