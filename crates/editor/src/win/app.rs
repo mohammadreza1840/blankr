@@ -1240,6 +1240,13 @@ impl App {
         self.refresh_side();
     }
 
+    // Find and replace
+
+    #[cfg(feature = "test-hooks")]
+    pub fn open_replace(&self) {
+        self.find.open(self.window, self.text, true);
+    }
+
     // Appearance
 
     pub fn choose_appearance(&self, appearance: Appearance) {

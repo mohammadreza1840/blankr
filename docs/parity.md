@@ -16,7 +16,7 @@ Status of each feature. Update this when something is verified.
 | Rich text (.rtf), checklists, numbered lists | ✓ | ✓ | | Windows |
 | Markdown preview and source | ✓ | ✓ | screenshot | Windows |
 | Syntax highlighting, read-only code | ✓ | ✓ | screenshot | Windows |
-| Find and replace | | | | Both; pinch zoom too |
+| Find and replace (each system's own) | | | ✓ (replace, replace all, locked files left alone) | Mac; pinch zoom too |
 | Zoom and reading zoom | ✓ | ✓ | | Moving between screens |
 | Line numbers, copy line breaks | ✓ | shown | | Both |
 | Light and dark follow the system, live | | ✓ (forced in the test copy) | ✓ (setting switched) | Changing the real Mac setting |
@@ -50,6 +50,7 @@ Status of each feature. Update this when something is verified.
 | Keep Awake | | ✓ (assertion listed) | ✓ (request listed) | Screen saver and sleep, both |
 | Cleaning Mode | ✓ (exit rules) | dry run | dry run | **Real keyboard and pointer, both** |
 | Windows installer: install, update, uninstall | | n/a | ✓ | SmartScreen on a real PC |
+| Published downloads install and start (Apple silicon, Intel, Windows x64 and Arm) | | ✓ (M2, data kept) | ✓ (**Verify release**) | First launch warnings on another computer |
 | buddi, the panel on its own, beside or without blankr. | ✓ (separate names, data, shortcuts) | ✓ | buddi's own workflow | Both installed on one computer |
 
 The "Win CI" column describes what the script checks; it passes on GitHub for the code on `main`. A build machine has one virtual screen and no hardware video encoder, so a real PC is still worth a try.

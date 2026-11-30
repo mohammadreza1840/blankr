@@ -17,7 +17,7 @@ Visitors download from GitHub Releases; the website links straight to the files.
 
 7. Watch the **Release** workflow. It builds and tests both systems, publishes the release, then **Verify release** downloads the published files and installs and starts them on an Apple silicon Mac, an Intel Mac, Windows x64 and Windows on Arm.
 
-If a release is wrong, fix it and release the next patch version; do not replace files under an existing version.
+If a release is wrong, fix it and release the next patch version; do not replace files under an existing version. Once the new one passes **Verify release**, remove the faulty release from GitHub and keep its tag.
 
 ## Versions and names
 

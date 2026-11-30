@@ -80,6 +80,10 @@ pub fn run() {
         observe("testGlass", |value| {
             with(|app| app.choose_transparency(value.parse().unwrap_or(0)));
         });
+        // As Ctrl+H does.
+        observe("testReplace", |_| {
+            with(App::open_replace);
+        });
     }
 
     let app = Rc::new(App::new(app::create_window()));

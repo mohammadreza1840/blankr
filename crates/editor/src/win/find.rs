@@ -99,10 +99,17 @@ impl Find {
         }
         let (case, whole) = (has(FR_MATCHCASE), has(FR_WHOLEWORD));
         *self.last.borrow_mut() = (find.clone(), case, whole);
+        // The box stays open while tabs change, and the one now shown may be locked or only
+        // being read: nothing may be replaced in it.
+        let locked = edit.read_only();
         let matches = |selected: &str| {
             if case { selected == find } else { selected.to_lowercase() == find.to_lowercase() }
         };
         if has(FR_REPLACEALL) {
+            if locked {
+                beep();
+                return;
+            }
             let mut from = 0;
             let mut count = 0;
             while let Some((start, length)) = edit.find(&find, from, true, case, whole) {
@@ -116,7 +123,7 @@ impl Find {
             }
         } else if has(FR_REPLACE) {
             let (start, length) = edit.selection();
-            if matches(&edit.text_range(start, length)) {
+            if !locked && matches(&edit.text_range(start, length)) {
                 edit.insert(&replace);
             }
             self.search(edit, true, &find, case, whole);

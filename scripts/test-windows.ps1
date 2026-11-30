@@ -118,6 +118,14 @@ public static class Native {
         SendMessageTimeout((IntPtr)0xFFFF, 0x001A, IntPtr.Zero, "ImmersiveColorSet", 2, 2000, out result);
     }
 
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+
+    // Fills in a text box of another program.
+    public static void SetText(IntPtr window, string text) {
+        IntPtr result;
+        SendMessageTimeout(window, 0x000C, IntPtr.Zero, text, 2, 3000, out result);
+    }
+
     // A message to the program whose hidden window has this title.
     public static bool Send(string title, string text) {
         IntPtr window = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Blankr.Messages", title);
@@ -1273,6 +1281,40 @@ try {
             Screenshot "editor-note-dark-glass"
             $measurements.Add("Editor with three tabs: $(Memory $editor)")
         } catch { Stopped "Editor" $_ }
+
+        try {
+            Write-Host "Find and replace"
+            Press $main "Tab plain"
+            $text = [Native]::Child($main, "RICHEDIT50W")
+            function Box { [Native]::FindWindowEx([IntPtr]::Zero, [IntPtr]::Zero, "#32770", "Replace") }
+            # The box's fields and buttons, by the numbers Windows gives them.
+            function Fill([string] $find, [string] $replace) {
+                [Native]::SetText([Native]::GetDlgItem((Box), 0x480), $find)
+                [Native]::SetText([Native]::GetDlgItem((Box), 0x481), $replace)
+            }
+            function Choose([int] $id) {
+                [Native]::PostMessage((Box), 0x0111, [IntPtr]$id, [Native]::GetDlgItem((Box), $id)) | Out-Null
+                Rest 1
+            }
+            Editor-Send "testReplace"
+            Check (Wait-For { (Box) -ne [IntPtr]::Zero } 5) "the Replace box opens"
+            Fill "note" "page"
+            Choose 0x401   # Replace All
+            Check ([Native]::TextOf($text) -clike "Plain page.*") "Replace All changes the note"
+            Press $main "Tab other.py"
+            Fill "greet" "gone"
+            Choose 0x401
+            Choose 0x400   # Replace
+            Choose 0x400
+            Check ([Native]::TextOf($text) -clike "def greet*") "a locked file is left alone"
+            Press $main "Tab plain"
+            Fill "page" "note"
+            Choose 0x400   # Finds the word.
+            Choose 0x400   # Replaces it.
+            Check ([Native]::TextOf($text) -clike "Plain note.*") "Replace changes one match at a time"
+            Choose 2       # Close
+            Check (Wait-For { (Box) -eq [IntPtr]::Zero } 5) "and the box closes"
+        } catch { Stopped "Find and replace" $_ }
 
         try {
             Write-Host "Glass in the editor"
