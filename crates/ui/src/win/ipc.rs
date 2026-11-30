@@ -3,10 +3,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, FindWindowExW, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
     WINDOW_EX_STYLE, WM_COPYDATA, WS_OVERLAPPED,
@@ -111,6 +112,37 @@ pub fn wait_until(done: impl Fn() -> bool) {
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Asks the programs with these roles to quit, sending each its message, and waits until
+/// their processes have ended: only then can an installer replace or remove their files.
+/// A program saving a long recording is given a minute.
+pub fn quit_programs(requests: &[(&str, &str, &str)]) {
+    // Found before asking, while their windows are still there.
+    let processes: Vec<HANDLE> = requests
+        .iter()
+        .flat_map(|(role, ..)| find(role))
+        .filter_map(|window| {
+            let mut id = 0;
+            // SAFETY: reads which process owns a window, then opens it only to wait for it.
+            unsafe {
+                GetWindowThreadProcessId(window, Some(&mut id));
+                OpenProcess(PROCESS_SYNCHRONIZE, false, id).ok()
+            }
+        })
+        .collect();
+    for (role, message, value) in requests {
+        post(role, message, value);
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    for process in processes {
+        let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
+        // SAFETY: the handle was opened above and is closed once.
+        unsafe {
+            WaitForSingleObject(process, left);
+            let _ = CloseHandle(process);
+        }
     }
 }
 

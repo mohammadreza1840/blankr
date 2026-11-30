@@ -17,7 +17,9 @@ use std::rc::Rc;
 
 use app::App;
 use blankr_ui::messages;
-use blankr_ui::win::{app_id, listen, message_loop, observe, post, running, single_instance, start_up, wait_until};
+use blankr_ui::win::{
+    app_id, listen, message_loop, observe, post, quit_programs, running, single_instance, start_up, wait_until,
+};
 
 /// Between two copies of the editor: files for the one already running.
 const OPEN_FILES: &str = "openFiles";
@@ -39,9 +41,7 @@ pub fn run() {
     start_up();
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments.iter().any(|a| a == "--quit") {
-        post("editor", QUIT, "");
-        post("panel", messages::QUIT_PANEL, "update");
-        wait_until(|| !running("editor") && !running("panel"));
+        quit_programs(&[("editor", QUIT, ""), ("panel", messages::QUIT_PANEL, "update")]);
         return;
     }
     let files: Vec<PathBuf> = arguments

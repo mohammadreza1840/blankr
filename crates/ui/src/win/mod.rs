@@ -20,7 +20,7 @@ pub use glass::{
     GlassSupport, Layer, apply_glass, glass_support, ink, is_appearance_change, is_glass, keep_active, set_layer,
     system_dark, use_look, window_fill,
 };
-pub use ipc::{companion_running, listen, observe, post, running, wait_until};
+pub use ipc::{companion_running, listen, observe, post, quit_programs, running, wait_until};
 pub use prefs::Prefs;
 pub use timer::{Debounce, after, every, stop_timer};
 pub use widgets::{

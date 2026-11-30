@@ -51,6 +51,21 @@ Check (-not $editor.HasExited) "the installed editor runs"
 Install   # Over a running copy, as an update does.
 Check ($editor.WaitForExit(10000)) "updating closes the running copy first"
 
+# The command installers use returns only once the programs have gone, so that their
+# files can be replaced or removed.
+$editor = Start-Process (Join-Path $folder "blankr.exe") -PassThru
+Start-Sleep -Seconds 5
+$running = @(Get-Process blankr, blankrPanel -ErrorAction SilentlyContinue)
+$running | ForEach-Object { $null = $_.Handle }
+$quit = Start-Process (Join-Path $folder "blankr.exe") -ArgumentList "--quit" -PassThru
+$null = $quit.Handle
+Check ($quit.WaitForExit(90000)) "--quit finishes"
+Check ($running.Count -gt 0 -and @($running | Where-Object { -not $_.HasExited }).Count -eq 0) `
+    "and returns only once everything has closed ($($running.Count) were running)"
+
+$editor = Start-Process (Join-Path $folder "blankr.exe") -PassThru
+Start-Sleep -Seconds 5   # Removed while it runs.
+
 Start-Process (Join-Path $folder "Uninstall.exe") -ArgumentList "/S" -Wait
 # The uninstaller continues from a temporary copy of itself.
 $end = (Get-Date).AddSeconds(30)

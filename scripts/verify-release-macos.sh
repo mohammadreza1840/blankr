@@ -43,7 +43,9 @@ echo "The download is complete, signed, version $VERSION, for Apple silicon and 
 if [[ -n ${CI:-} ]]; then
   "$APP/Contents/MacOS/blankr" &
   editor=$!
-  "$PANEL/Contents/MacOS/blankr-panel" &
+  # Opened the way a person opens it: started unasked on a new Mac, where running in the
+  # menu bar hasn't been switched on, the panel leaves again.
+  "$PANEL/Contents/MacOS/blankr-panel" --show notes &
   panel=$!
   sleep 10
   kill -0 "$editor" || fail "the editor stopped by itself"

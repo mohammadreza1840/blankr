@@ -23,7 +23,7 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use app::App;
-use blankr_ui::win::{Prefs, app_id, listen, message_loop, post, running, single_instance, start_up, wait_until};
+use blankr_ui::win::{Prefs, app_id, listen, message_loop, post, quit_programs, single_instance, start_up};
 use blankr_ui::{keys, messages, product};
 
 thread_local! {
@@ -47,8 +47,7 @@ pub fn run() {
     start_up();
     // How an installer closes a running panel before replacing it.
     if std::env::args_os().any(|a| a == "--quit") {
-        post("panel", messages::QUIT_PANEL, "update");
-        wait_until(|| !running("panel"));
+        quit_programs(&[("panel", messages::QUIT_PANEL, "update")]);
         return;
     }
     let show = requested_tab();
