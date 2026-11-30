@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use blankr_core::theme::{ACCENT, BASE, IDLE_TAB, Rgba, SECONDARY_TEXT, SELECTED_TAB, SEPARATOR, TEXT};
 use blankr_ui::product;
-use blankr_ui::win::windows::Win32::Foundation::{COLORREF, HWND, LRESULT, POINT, RECT, WPARAM};
+use blankr_ui::win::windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
@@ -78,9 +78,10 @@ impl PanelWindow {
                     None
                 }
                 // Always drawn as the active window, so the glass doesn't turn flat
-                // while the panel stays open beside other programs.
+                // while the panel stays open beside other programs. The -1 stops
+                // Windows from painting its own frame over the panel's edges.
                 // SAFETY: the usual handling of this message for this window.
-                WM_NCACTIVATE => Some(unsafe { DefWindowProcW(hwnd, message, WPARAM(1), lparam) }),
+                WM_NCACTIVATE => Some(unsafe { DefWindowProcW(hwnd, message, WPARAM(1), LPARAM(-1)) }),
                 // All of the window is the panel's own to draw, and none of it resizes.
                 WM_NCCALCSIZE => Some(LRESULT(0)),
                 WM_NCHITTEST => Some(LRESULT(HTCLIENT as isize)),

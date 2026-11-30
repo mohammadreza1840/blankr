@@ -47,6 +47,7 @@ Status of each feature. Update this when something is verified.
 | Global shortcuts | ✓ (wording) | registration | | Pressing them, both |
 | Open at login | | ✓ | | Signing in again, both |
 | Glass over the whole editor and panel: live slider, both programs, saved | ✓ (tint levels) | ✓ | saved, solid black and white, even tint (the machine shows no frosted material) | **How it looks and reads on a real Windows 11 PC**; an older Mac |
+| No system frame over the panel's edges when the keyboard comes and goes | | n/a | edge colors checked | Switching windows on a real PC |
 | Keep Awake | | ✓ (assertion listed) | ✓ (request listed) | Screen saver and sleep, both |
 | Cleaning Mode | ✓ (exit rules) | dry run | dry run | **Real keyboard and pointer, both** |
 | Windows installer: install, update, uninstall | | n/a | ✓ | SmartScreen on a real PC |

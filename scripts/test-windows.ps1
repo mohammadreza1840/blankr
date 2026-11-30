@@ -851,6 +851,18 @@ try {
             Panel-Send "testTheme" "light"
             Rest 1
             Check-Solid $places "255,255,255" "and pure white in light"
+            # Losing and regaining the keyboard must not paint Windows' own frame
+            # over the panel's edges.
+            Panel-Send "testTheme" "dark"
+            $edges = [ordered]@{
+                "left edge" = @(($inside.X + 4), ($inside.Y + 22 * $s))
+                "right edge" = @(($inside.X + $inside.Width - 5), ($inside.Y + 22 * $s))
+                "top edge" = @(($inside.X + 40 * $s), ($inside.Y + 4))
+            }
+            foreach ($active in 0, 1, 0) { [Native]::Ask($window, 0x0086, $active, 0) | Out-Null }
+            Rest 1
+            Check-Solid $edges "0,0,0" "the edges stay the panel's own when the keyboard comes and goes"
+            Screenshot "panel-edges"
         } finally {
             Close-Backdrop $backdrop $window
         }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use blankr_core::theme::{Rgba, SELECTED_TAB, SEPARATOR, TEXT};
 use blankr_recorder::{Display, format_elapsed, text};
 use blankr_ui::product;
-use blankr_ui::win::windows::Win32::Foundation::{HWND, LRESULT, RECT, WPARAM};
+use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
@@ -108,8 +108,9 @@ impl Indicator {
                 parent: None,
             },
             Box::new(move |hwnd, message, wparam: WPARAM, lparam| match message {
-                // SAFETY: the usual handling of this message, drawn as active.
-                WM_NCACTIVATE => Some(unsafe { DefWindowProcW(hwnd, message, WPARAM(1), lparam) }),
+                // SAFETY: the usual handling of this message, drawn as active and, with
+                // the -1, without Windows' own frame painted over the edges.
+                WM_NCACTIVATE => Some(unsafe { DefWindowProcW(hwnd, message, WPARAM(1), LPARAM(-1)) }),
                 WM_NCCALCSIZE => Some(LRESULT(0)),
                 // Dragged by any part of it that isn't a button.
                 WM_NCHITTEST => Some(LRESULT(HTCAPTION as isize)),
