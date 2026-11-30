@@ -206,7 +206,9 @@ fn report(what: &str, error: &blankr_store::Error) {
     let alert = NSAlert::new(mtm());
     alert.setMessageText(&ns(what));
     alert.setInformativeText(&ns(&format!("{error}\nNothing was changed or deleted.")));
-    NSApplication::sharedApplication(mtm()).activate();
+    // `activate` is newer than the oldest macOS this runs on.
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm()).activateIgnoringOtherApps(true);
     alert.runModal();
 }
 
@@ -396,8 +398,9 @@ impl App {
         for tool in &self.tools {
             tool.stop();
         }
-        // A recording under way is saved first.
+        // A recording under way is saved first, with nothing left on screen meanwhile.
         self.picker.take();
+        self.hide();
         self.capture.borrow_mut().finish_before_quitting();
         self.flush();
         if self.settings().clear_on_quit
@@ -788,6 +791,10 @@ impl App {
 
     fn microphone_answered(&self, granted: bool) {
         self.asking_microphone.set(false);
+        // Not if something else was chosen while the system's request was up.
+        if self.capture_kind() != Kind::Audio || self.picker.borrow().is_some() {
+            return;
+        }
         if granted {
             self.begin_audio();
         } else {
@@ -857,7 +864,7 @@ impl App {
     }
 
     pub fn capture_event(&self, event: Event) {
-        let ended = matches!(event, Event::Saved(_) | Event::Failed(_));
+        let ended = matches!(event, Event::Saved(_) | Event::CutShort(..) | Event::Failed(_));
         #[cfg(feature = "test-hooks")]
         eprintln!("recorder: {event:?}");
         self.capture.borrow_mut().handle(event);
@@ -869,7 +876,9 @@ impl App {
     }
 
     pub fn reveal_capture(&self) {
-        if let Some(Notice::Saved(saved) | Notice::Recovered(saved)) = self.capture.borrow().notice() {
+        if let Some(Notice::Saved(saved) | Notice::Recovered(saved) | Notice::CutShort(saved, _)) =
+            self.capture.borrow().notice()
+        {
             recorder::reveal(saved);
         }
     }

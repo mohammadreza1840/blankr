@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
     MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, eCapture, eConsole,
 };
@@ -39,6 +39,8 @@ const NOT_FOUND: HRESULT = HRESULT(0x8007_0490_u32 as i32);
 const BUFFER: i64 = 10_000_000;
 /// How often the sound is collected.
 const COLLECT: Duration = Duration::from_millis(20);
+/// How long opening the microphone may take before it is given up.
+const OPENING: Duration = Duration::from_secs(10);
 
 /// Windows asks for no permission; a refusal is found when the microphone is opened.
 pub(super) fn access() -> Access {
@@ -101,10 +103,12 @@ impl Microphone {
                 }
             })
             .map_err(|e| Problem::Failed(e.to_string()))?;
-        match opened.recv() {
+        match opened.recv_timeout(OPENING) {
             Ok(Ok(())) => Ok(Microphone { stop, thread: Some(thread) }),
             Ok(Err(problem)) => Err(problem),
-            Err(_) => Err(Problem::Failed("Recording couldn\u{2019}t start.".to_owned())),
+            // Giving up drops `stop`, which ends the thread if it gets going after all.
+            Err(RecvTimeoutError::Timeout) => Err(Problem::Failed(text::MICROPHONE_NOT_ANSWERING.to_owned())),
+            Err(RecvTimeoutError::Disconnected) => Err(Problem::Failed("Recording couldn\u{2019}t start.".to_owned())),
         }
     }
 }
@@ -124,9 +128,17 @@ fn problem(error: &Error) -> Problem {
         Problem::Denied
     } else if error.code() == NOT_FOUND {
         Problem::Failed(text::NO_MICROPHONE.to_owned())
+    } else if error.code() == AUDCLNT_E_DEVICE_IN_USE {
+        Problem::Failed(text::MICROPHONE_BUSY.to_owned())
     } else {
-        Problem::Failed(format!("The microphone couldn\u{2019}t be opened ({}).", error.message()))
+        Problem::Failed(format!("The microphone couldn\u{2019}t be opened ({}).", reason(error)))
     }
+}
+
+/// What Windows says about an error; for many of the sound system's it has only a number.
+fn reason(error: &Error) -> String {
+    let message = error.message();
+    if message.is_empty() { format!("error 0x{:08X}", error.code().0) } else { message }
 }
 
 /// Starts the default microphone, giving one channel of 16-bit samples at [`RATE`].
@@ -191,7 +203,7 @@ pub(super) fn encode(wav: &Path, m4a: &Path) -> std::result::Result<(), String> 
     let explain = |why: String| format!("The recording couldn\u{2019}t be saved ({why}).");
     let mut sound = File::open(wav).map_err(|e| explain(e.to_string()))?;
     sound.seek(SeekFrom::Start(HEADER)).map_err(|e| explain(e.to_string()))?;
-    write(&mut sound, m4a).map_err(|e| explain(e.message()))
+    write(&mut sound, m4a).map_err(|e| explain(reason(&e)))
 }
 
 /// Encodes the samples read from `sound` into an M4A.

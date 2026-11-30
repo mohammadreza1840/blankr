@@ -1241,8 +1241,12 @@ try {
             $facts = Video-Facts $sound
             Check ($facts.Seconds -gt 2) "most of it survived ($($facts.Seconds) s of about 6 s)"
         }
+        Panel-Send "testCapture" "record"
+        Rest 4
         Panel-Send "quitPanel" "update"
-        Check ($panel.WaitForExit(10000)) "and quits"
+        Check ($panel.WaitForExit(60000)) "the helper quits while recording sound"
+        Check ($panel.ExitCode -eq 0) "cleanly"
+        Check (Wait-For { @(Sounds | Where-Object { $_ -notin $before }).Count -eq 2 } 5) "and saves that sound first"
 
         # As when Windows doesn't allow the microphone.
         $env:BLANKR_TEST_MICROPHONE = "denied"

@@ -8,7 +8,7 @@ Visitors download from GitHub Releases; the website links straight to the files.
 2. On macOS, raise the default build number in `scripts/build-macos.sh`.
 3. If dependencies changed, run `scripts/third-party-notices.py`.
 4. Write `docs/release-notes/vX.Y.Z.md`: what changed, downloads, install steps, limitations. The release fails without it.
-5. Commit to `main`, push, and wait for **CI** to pass.
+5. Commit to `main`, push, and wait for **CI** and **Real recording** to pass. The second records with real permissions and a real (virtual) microphone, which the first only pretends.
 6. Tag that commit and push the tag:
 
    ```bash

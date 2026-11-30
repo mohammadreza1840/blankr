@@ -31,7 +31,9 @@ use objc2_app_kit::{
     NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillPowerOffNotification,
     NSWorkspaceWillSleepNotification,
 };
-use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSObject, NSObjectProtocol};
+use objc2_foundation::{
+    NSDistributedNotificationCenter, NSNotification, NSNotificationSuspensionBehavior, NSObject, NSObjectProtocol,
+};
 
 thread_local! {
     static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
@@ -185,7 +187,14 @@ fn observe_system(delegate: &Delegate) {
         let system_wide = NSDistributedNotificationCenter::defaultCenter();
         for name in ["com.apple.screenIsLocked", "com.apple.screensaver.didstart"] {
             let name = blankr_ui::mac::ns(name);
-            system_wide.addObserver_selector_name_object(delegate, sel!(blankrScreenAway:), Some(&name), None);
+            // At once: held back otherwise, as this program is hardly ever the active one.
+            system_wide.addObserver_selector_name_object_suspensionBehavior(
+                delegate,
+                sel!(blankrScreenAway:),
+                Some(&name),
+                None,
+                NSNotificationSuspensionBehavior::DeliverImmediately,
+            );
         }
     }
 }

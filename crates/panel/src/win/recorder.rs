@@ -297,6 +297,7 @@ fn card(c: &mut Column, notice: &Notice) {
     let (title, color) = match notice {
         Notice::Saved(_) => (text::SAVED, themed(TEXT)),
         Notice::Recovered(_) => (text::RECOVERED, themed(TEXT)),
+        Notice::CutShort(..) => (text::CUT_SHORT, ORANGE),
         Notice::Failed(_) => (text::FAILED, ORANGE),
         Notice::NotStarted(_) => (text::NOT_STARTED, ORANGE),
         // Only macOS asks to record the screen.
@@ -306,8 +307,12 @@ fn card(c: &mut Column, notice: &Notice) {
     let (_, height) = c.text_at(title, left, c.y, inner, Style::new(12.0, color, wash).semibold());
     c.y += height + 4.0;
     let quiet = Style::new(11.0, themed(SECONDARY_TEXT), wash);
+    if let Notice::CutShort(_, why) = notice {
+        let (_, height) = c.text_at(why, left, c.y, inner, quiet);
+        c.y += height + 6.0;
+    }
     match notice {
-        Notice::Saved(saved) | Notice::Recovered(saved) => {
+        Notice::Saved(saved) | Notice::Recovered(saved) | Notice::CutShort(saved, _) => {
             let name = saved.file_name().unwrap_or_default().to_string_lossy();
             let (_, height) = c.text_at(&name, left, c.y, inner, quiet);
             c.y += height + 8.0;

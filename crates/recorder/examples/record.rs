@@ -5,13 +5,16 @@
 //! record <folder> area       the same for a 640 × 360 part of it
 //! record <folder> die        starts recording, then dies without saving
 //! record <folder> recover    saves what `die` left behind
+//! record <folder> audio      eight seconds of the microphone, two of them paused
+//!                            (`BLANKR_TEST_MICROPHONE=real`, or a tone is recorded)
 //! record <video> describe    prints "width height seconds"
 //! record <video> pixel <seconds> <x> <y>
 //!                            prints "red,green,blue" there (Windows test builds)
 //! ```
 //!
-//! Videos go to `<folder>/Desktop`. Exits with 0 on success, 2 if this program may
-//! not record the screen, and 1 otherwise.
+//! Recordings go to `<folder>/Desktop`. Exits with 0 on success, 2 if this program may
+//! not record the screen, 3 if it may not use the microphone, 4 if the microphone
+//! couldn't be started, and 1 otherwise.
 
 use std::path::Path;
 use std::process::exit;
@@ -19,8 +22,8 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use blankr_recorder::{
-    Area, Event, LocalTime, Recording, Request, UNFINISHED, VIDEO, allowed, describe, displays, file_stem, free_path,
-    leftovers, local_time, recover, recover_files, unfinished_path, video_size, work_folder,
+    Area, Event, LocalTime, Recording, Request, UNFINISHED, VIDEO, allowed, audio, describe, displays, file_stem,
+    free_path, leftovers, local_time, recover, recover_files, unfinished_path, video_size, work_folder,
 };
 
 fn fail(message: String) -> ! {
@@ -81,6 +84,40 @@ fn pixel(video: &Path, mut numbers: impl Iterator<Item = String>) {
     println!("{red},{green},{blue}");
 }
 
+/// Records the microphone as the panel does.
+fn sound(work: &Path, desktop: &Path) {
+    let unfinished = unfinished_path(work, "test audio", audio::UNFINISHED);
+    let finished = free_path(desktop, "test audio", audio::EXTENSION);
+    let recording = match audio::Recording::start(&unfinished, &finished, |_| {}) {
+        Ok(recording) => recording,
+        Err(audio::Problem::Denied) => {
+            println!("This program may not use the microphone.");
+            exit(3);
+        }
+        Err(audio::Problem::Failed(why)) => {
+            println!("{why}");
+            exit(4);
+        }
+    };
+    sleep(Duration::from_secs(4));
+    recording.pause();
+    sleep(Duration::from_secs(2));
+    recording.resume();
+    sleep(Duration::from_secs(2));
+    let loudest = recording.levels().into_iter().fold(0.0_f32, f32::max);
+    let file = recording.stop_now().unwrap_or_else(|e| fail(e));
+    let Some(seconds) = audio::describe(&file) else { fail(format!("{} can't be read", file.display())) };
+    let bytes = std::fs::metadata(&file).map_or(0, |m| m.len());
+    println!("{}: {seconds:.2} s, {bytes} bytes, loudest {loudest:.2}", file.display());
+    // Six seconds were recorded, less the moment it takes to start.
+    if !(4.0..6.8).contains(&seconds) {
+        fail("expected about six seconds".into());
+    }
+    if unfinished.exists() {
+        fail("the unfinished file was left behind".into());
+    }
+}
+
 fn main() {
     #[cfg(windows)]
     real_pixels();
@@ -110,7 +147,7 @@ fn main() {
                 println!("{error}");
             }
         }
-        let saved = recover_files(found, &desktop, recover);
+        let saved: Vec<_> = recover_files(found, &desktop, recover).into_iter().flatten().collect();
         let [video] = &saved[..] else { fail(format!("expected one recovered video, found {}", saved.len())) };
         let Some((_, _, length)) = describe(video) else { fail("the recovered video can't be read".into()) };
         println!("recovered {}: {length:.2} s", video.display());
@@ -118,6 +155,10 @@ fn main() {
             fail("too little of the recording survived".into());
         }
         return;
+    }
+
+    if what == "audio" {
+        return sound(&work, &desktop);
     }
 
     let screens = displays();

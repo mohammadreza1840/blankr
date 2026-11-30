@@ -46,8 +46,12 @@ pub const BARS: usize = 40;
 const SLICE: u32 = RATE / 20;
 /// Quieter than this, in decibels below the loudest sound, draws as silence.
 const FLOOR: f32 = 48.0;
-/// A microphone that sends nothing at all for this long is taken to be gone.
+/// A microphone that stops sending anything for this long is taken to be gone.
 const SILENCE: Duration = Duration::from_secs(5);
+/// How long its first sound may take: wireless ones are slow to wake.
+const FIRST_SOUND: Duration = Duration::from_secs(15);
+/// How long quitting waits for a recording to be saved.
+const QUIT_PATIENCE: Duration = Duration::from_secs(50);
 /// The WAV header's length.
 const HEADER: u64 = 44;
 /// A recording this long or shorter has no sound in it.
@@ -266,7 +270,10 @@ impl Tape {
     /// Whether any sound has arrived, and why the recording can't go on, if it can't.
     fn state(&self, since: Instant) -> (bool, Option<String>) {
         let take = lock(&self.0);
-        let quiet = take.heard.unwrap_or(since).elapsed() > SILENCE;
+        let quiet = match take.heard {
+            Some(last) => last.elapsed() > SILENCE,
+            None => since.elapsed() > FIRST_SOUND,
+        };
         let trouble = take.trouble.clone().or_else(|| quiet.then(|| text::MICROPHONE_SILENT.to_owned()));
         (take.heard.is_some(), trouble)
     }
@@ -308,6 +315,8 @@ struct Shared {
     finished: PathBuf,
     source: Mutex<Option<Source>>,
     ending: AtomicBool,
+    /// Someone is waiting for the outcome, so no event is wanted.
+    awaited: AtomicBool,
     outcome: Mutex<Option<Result<PathBuf, String>>>,
     done: Condvar,
     on_event: Listener,
@@ -338,6 +347,7 @@ impl Recording {
             finished: finished.to_owned(),
             source: Mutex::new(Some(source)),
             ending: AtomicBool::new(false),
+            awaited: AtomicBool::new(false),
             outcome: Mutex::new(None),
             done: Condvar::new(),
             on_event: Box::new(on_event),
@@ -366,15 +376,17 @@ impl Recording {
 
     /// Ends the recording and waits for the file, for when the program is quitting.
     pub fn stop_now(&self) -> Result<PathBuf, String> {
-        finish(&self.shared, None).unwrap_or_else(|| {
-            let outcome = lock(&self.shared.outcome);
-            let (outcome, _) = self
-                .shared
-                .done
-                .wait_timeout_while(outcome, Duration::from_secs(60), |o| o.is_none())
-                .unwrap_or_else(PoisonError::into_inner);
-            outcome.clone().unwrap_or_else(|| Err("Saving took too long.".to_owned()))
-        })
+        // No event follows: the answer is given here.
+        self.shared.awaited.store(true, Ordering::SeqCst);
+        // Saved elsewhere, so that a long wait can be given up: the next start saves it.
+        self.stop();
+        let outcome = lock(&self.shared.outcome);
+        let (outcome, _) = self
+            .shared
+            .done
+            .wait_timeout_while(outcome, QUIT_PATIENCE, |o| o.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        outcome.clone().unwrap_or_else(|| Err(crate::kept("Saving took too long.".to_owned())))
     }
 }
 
@@ -395,6 +407,7 @@ fn watch(shared: Weak<Shared>) {
                 report(&shared, Event::Started);
             }
             if let Some(why) = trouble {
+                report(&shared, Event::Stopping);
                 stop_in_background(shared, Some(why));
                 return;
             }
@@ -409,10 +422,15 @@ fn report(shared: &Arc<Shared>, event: Event) {
 
 fn stop_in_background(shared: Arc<Shared>, why: Option<String>) {
     std::thread::spawn(move || {
-        if let Some(outcome) = finish(&shared, why) {
-            let event = match outcome {
-                Ok(file) => Event::Saved(file),
-                Err(error) => Event::Failed(error),
+        if let Some(outcome) = finish(&shared, why.clone()) {
+            if shared.awaited.load(Ordering::SeqCst) {
+                return;
+            }
+            let event = match (outcome, why) {
+                (Ok(file), Some(why)) => Event::CutShort(file, why),
+                (Ok(file), None) => Event::Saved(file),
+                (Err(error), Some(why)) if error != why => Event::Failed(format!("{why}\n{error}")),
+                (Err(error), _) => Event::Failed(error),
             };
             report(&shared, event);
         }
@@ -520,8 +538,9 @@ mod tests {
         // Never closed, as when the program dies.
         drop(tape);
         let saved = crate::recover_files(crate::leftovers(&work), &desktop, crate::recover_either);
-        assert_eq!(saved, vec![desktop.join("left.m4a")]);
-        let seconds = describe(&saved[0]).unwrap();
+        let file = desktop.join("left.m4a");
+        assert_eq!(saved, vec![Ok(file.clone())]);
+        let seconds = describe(&file).unwrap();
         assert!((1.8..2.3).contains(&seconds), "{seconds} seconds");
         assert!(crate::leftovers(&work).is_empty());
         std::fs::remove_dir_all(&root).unwrap();

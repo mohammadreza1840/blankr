@@ -41,6 +41,8 @@ pub enum Notice {
     Saved(PathBuf),
     /// A recording an earlier run didn't finish, saved now.
     Recovered(PathBuf),
+    /// Saved, but it ended by itself, for this reason.
+    CutShort(PathBuf, String),
     Failed(String),
     /// It never began, for this reason.
     NotStarted(String),
@@ -250,11 +252,26 @@ impl Session {
                     self.phase = Phase::Recording;
                 }
             }
+            Event::Stopping => {
+                if self.current.is_some() && self.phase != Phase::Saving {
+                    if self.phase == Phase::Starting {
+                        self.clock = Clock::start(Instant::now());
+                    }
+                    self.clock.pause(Instant::now());
+                    self.phase = Phase::Saving;
+                }
+            }
             Event::Saved(file) => self.end(Notice::Saved(file)),
+            Event::CutShort(file, why) => self.end(Notice::CutShort(file, why)),
             Event::Failed(message) => self.end(Notice::Failed(message)),
             Event::Recovered(file) => {
                 if !self.busy() {
                     self.notice = Some(Notice::Recovered(file));
+                }
+            }
+            Event::NotRecovered(why) => {
+                if !self.busy() {
+                    self.notice = Some(Notice::Failed(why));
                 }
             }
         }
@@ -275,5 +292,24 @@ impl Session {
             };
             self.end(notice);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn how_a_recording_ended_is_said() {
+        let mut session = Session::default();
+        let file = PathBuf::from("a.m4a");
+        session.handle(Event::CutShort(file.clone(), "Unplugged.".to_owned()));
+        assert_eq!(session.notice(), Some(&Notice::CutShort(file, "Unplugged.".to_owned())));
+        assert!(!session.busy());
+        session.handle(Event::NotRecovered("Unreadable.".to_owned()));
+        assert_eq!(session.notice(), Some(&Notice::Failed("Unreadable.".to_owned())));
+        // With nothing under way, there is nothing to stop.
+        session.handle(Event::Stopping);
+        assert_eq!(session.phase(), Phase::Ready);
     }
 }

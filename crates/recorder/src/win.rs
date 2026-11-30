@@ -165,15 +165,18 @@ impl Recording {
                 // SAFETY: keeps the computer and screen awake until reset below.
                 unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
                 let ran = worker.run(&inbox, &on_event);
+                // Why it ended, if that wasn't asked for.
+                let trouble = ran.as_ref().err().cloned();
                 let result = worker.finish(ran, &request);
                 // SAFETY: lets the computer sleep again.
                 unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
                 *shared.result.lock().unwrap_or_else(PoisonError::into_inner) = Some(result.clone());
                 shared.ready.notify_all();
                 if !shared.awaited.load(Ordering::SeqCst) {
-                    on_event(match result {
-                        Ok(video) => Event::Saved(video),
-                        Err(error) => Event::Failed(error),
+                    on_event(match (result, trouble) {
+                        (Ok(video), Some(why)) => Event::CutShort(video, why),
+                        (Ok(video), None) => Event::Saved(video),
+                        (Err(error), _) => Event::Failed(error),
                     });
                 }
             })

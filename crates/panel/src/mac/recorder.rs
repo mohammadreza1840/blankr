@@ -321,6 +321,7 @@ impl RecorderView {
         let (title, color) = match notice {
             Notice::Saved(_) => (text::SAVED, NSColor::labelColor()),
             Notice::Recovered(_) => (text::RECOVERED, NSColor::labelColor()),
+            Notice::CutShort(..) => (text::CUT_SHORT, NSColor::systemOrangeColor()),
             Notice::Failed(_) => (text::FAILED, NSColor::systemOrangeColor()),
             Notice::NotStarted(_) => (text::NOT_STARTED, NSColor::systemOrangeColor()),
             Notice::Permission => (text::PERMISSION_TITLE, NSColor::systemOrangeColor()),
@@ -333,8 +334,14 @@ impl RecorderView {
         card.addSubview(&heading);
         let mut y = 12.0 + height + 4.0;
         let mut button = None;
+        if let Notice::CutShort(_, why) = notice {
+            let (field, height) = wrapped(why, &NSColor::secondaryLabelColor(), inner);
+            field.setFrame(rect(PADDING - 2.0, y, inner, height));
+            card.addSubview(&field);
+            y += height + 6.0;
+        }
         match notice {
-            Notice::Saved(saved) | Notice::Recovered(saved) => {
+            Notice::Saved(saved) | Notice::Recovered(saved) | Notice::CutShort(saved, _) => {
                 let name = saved.file_name().unwrap_or_default().to_string_lossy();
                 let name = label(&name, &font(11.0, regular), &NSColor::secondaryLabelColor());
                 name.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
@@ -350,7 +357,8 @@ impl RecorderView {
                 y += height + 6.0;
             }
             Notice::Permission | Notice::MicrophonePermission => {
-                let program = blankr_ui::product().panel_program;
+                // macOS lists these permissions under the app's name.
+                let program = blankr_ui::product().name;
                 let (help, allow) = if *notice == Notice::Permission {
                     (text::permission_help(program), sel!(blankrRecorderAllow:))
                 } else {

@@ -33,6 +33,11 @@ PANEL="$APP/Contents/Library/LoginItems/blankr. panel.app"
 codesign --verify --deep --strict "$APP"
 [[ $(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist") == "$VERSION" ]] || fail "wrong version"
 [[ $(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist") == com.blankr.app ]] || fail "wrong app id"
+# macOS reads the reasons for the panel's permissions from the outer app, and ends a
+# program that asks for one without.
+for key in $(plutil -convert xml1 -o - "$PANEL/Contents/Info.plist" | grep -o 'NS[A-Za-z]*UsageDescription'); do
+  plutil -extract "$key" raw "$APP/Contents/Info.plist" >/dev/null || fail "the app doesn't say why it needs $key"
+done
 for program in "$APP/Contents/MacOS/blankr" "$PANEL/Contents/MacOS/blankr-panel"; do
   processors="$(lipo -archs "$program")"
   [[ $processors == *x86_64* && $processors == *arm64* ]] || fail "$program is only for $processors"

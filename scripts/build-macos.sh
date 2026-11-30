@@ -23,7 +23,7 @@ for argument in "$@"; do
 done
 
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-BUILD="${BLANKR_BUILD:-15}"
+BUILD="${BLANKR_BUILD:-16}"
 BUNDLE_ID="${BLANKR_BUNDLE_ID:-com.blankr.app}"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
@@ -78,6 +78,12 @@ if [[ -f packaging/macos/Panel-Info.plist ]]; then
   plist packaging/macos/Panel-Info.plist "$BUNDLE_ID.panel" "$HELPER/Contents/Info.plist"
   cp "$APP/Contents/Resources/AppIcon.icns" "$HELPER/Contents/Resources/"
   codesign --force --sign - --timestamp=none "$HELPER"
+  # macOS asks for the helper's permissions in the app's name, and ends a program that
+  # asks for one the app gives no reason for.
+  for key in $(grep -o 'NS[A-Za-z]*UsageDescription' "$HELPER/Contents/Info.plist"); do
+    plutil -extract "$key" raw "$APP/Contents/Info.plist" >/dev/null ||
+      { echo "packaging/macos/Info.plist needs $key, as Panel-Info.plist has" >&2; exit 1; }
+  done
 fi
 codesign --force --sign - --timestamp=none "$APP"
 codesign --verify --deep --strict "$APP"

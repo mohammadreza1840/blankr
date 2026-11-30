@@ -1,0 +1,72 @@
+# Recording with real permissions and a real input, on GitHub's machines. Kept apart
+# from the release build: it changes the machine and installs a virtual sound card.
+name: Real recording
+
+on:
+  push:
+    branches: [main, "check/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST: "1.90"
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: Build the test copy
+        run: BLANKR_TEST_HOOKS=1 BLANKR_BUNDLE_ID=com.blankr.test scripts/build-macos.sh
+      - name: Ask, refuse and allow
+        timeout-minutes: 15
+        run: >
+          scripts/test-macos-permissions.sh
+          "dist/blankr.app/Contents/Library/LoginItems/blankr. panel.app" com.blankr.test permission-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: permission-results-${{ matrix.os }}
+          path: permission-results/
+          if-no-files-found: ignore
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: Build the recorder's test tool
+        run: cargo build --locked -p blankr-recorder --example record --features test-hooks
+      - name: Without a microphone
+        shell: pwsh
+        run: scripts/test-windows-microphone.ps1 -Expect none -Output microphone-results
+      - name: Add a virtual sound card
+        uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a # v1: installs VB-CABLE
+      - name: Refused, then allowed
+        shell: pwsh
+        run: |
+          scripts/test-windows-microphone.ps1 -Expect refused -Output microphone-results
+          scripts/test-windows-microphone.ps1 -Expect recording -Output microphone-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: microphone-results-windows
+          path: microphone-results/
+          if-no-files-found: ignore

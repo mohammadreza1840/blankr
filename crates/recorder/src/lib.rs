@@ -113,13 +113,19 @@ pub struct Request {
 pub enum Event {
     /// The first picture, or the first sound, has arrived.
     Started,
-    /// The file is on the Desktop. Also how a recording ends that the system stopped,
-    /// as when its screen or microphone is unplugged.
+    /// It is ending by itself; [`Event::CutShort`] or [`Event::Failed`] follows.
+    Stopping,
+    /// The file is on the Desktop.
     Saved(PathBuf),
+    /// The file is on the Desktop, but the recording ended by itself, for this reason: as
+    /// when its screen or microphone is unplugged.
+    CutShort(PathBuf, String),
     /// It ended and no file could be made; what there is stays for [`recover_either`].
     Failed(String),
     /// A recording that an earlier run didn't finish is now on the Desktop.
     Recovered(PathBuf),
+    /// One of those couldn't be saved, for this reason. It is kept.
+    NotRecovered(String),
 }
 
 /// The video's size for a picture of `width` × `height` pixels: the same shape, scaled
@@ -191,6 +197,9 @@ pub fn unfinished_path(work_folder: &Path, stem: &str, extension: &str) -> PathB
 /// How a file's name ends while it is being put together beside the unfinished one.
 const PARTS: [&str; 2] = [".part.mp4", ".part.m4a"];
 
+/// The extensions unfinished recordings have, on either system.
+const UNFINISHED_KINDS: [&str; 3] = ["mov", "mp4", audio::UNFINISHED];
+
 /// Turns an unfinished recording into the file at `finished`: `write` makes it beside
 /// the unfinished one and it is then moved into place, so the Desktop never holds half
 /// a file. The unfinished file is removed once the new one is safe. Returns where it
@@ -259,17 +268,20 @@ pub fn leftovers(work_folder: &Path) -> Vec<PathBuf> {
         }
         !part
     });
+    // Anything else, such as the Finder's notes on the folder, is not a recording.
+    found.retain(|path| path.extension().is_some_and(|e| UNFINISHED_KINDS.iter().any(|kind| e == *kind)));
     found.sort();
     found
 }
 
 /// Saves each of `unfinished`, as [`leftovers`] found them, to `desktop`. A file that
-/// can't be read is left where it is; an empty one is removed. Returns the files saved.
+/// can't be saved is left where it is; an empty one is removed. Returns where each of
+/// the others went, or why it couldn't be saved.
 pub fn recover_files(
     unfinished: Vec<PathBuf>,
     desktop: &Path,
     recover: impl Fn(&Path, &Path) -> Result<(), String>,
-) -> Vec<PathBuf> {
+) -> Vec<Result<PathBuf, String>> {
     unfinished
         .into_iter()
         .filter_map(|unfinished| {
@@ -281,7 +293,7 @@ pub fn recover_files(
                 return None;
             }
             let stem = unfinished.file_stem()?.to_string_lossy().into_owned();
-            deliver(&unfinished, &free_path(desktop, &stem, extension), &recover).ok()
+            Some(deliver(&unfinished, &free_path(desktop, &stem, extension), &recover))
         })
         .collect()
 }
@@ -305,8 +317,11 @@ pub fn recover_later(folders: &session::Folders, on_event: impl Fn(Event) + Send
     }
     let desktop = folders.desktop.clone();
     std::thread::spawn(move || {
-        for saved in recover_files(unfinished, &desktop, recover_either) {
-            on_event(Event::Recovered(saved));
+        for outcome in recover_files(unfinished, &desktop, recover_either) {
+            on_event(match outcome {
+                Ok(saved) => Event::Recovered(saved),
+                Err(why) => Event::NotRecovered(kept(why)),
+            });
         }
     });
 }
@@ -418,20 +433,22 @@ mod tests {
         std::fs::write(work.join("sound.part.m4a"), b"half").unwrap();
         // Sound that never arrived: a description with nothing after it.
         std::fs::write(unfinished_path(&work, "silent", audio::UNFINISHED), [0; 44]).unwrap();
+        std::fs::write(work.join(".DS_Store"), b"not a recording").unwrap();
         let saved = recover_files(leftovers(&work), &desktop, |from, to| {
             if from.ends_with("broken.mov") {
                 return Err("unreadable".into());
             }
             std::fs::copy(from, to).map(|_| ()).map_err(|e| e.to_string())
         });
-        assert_eq!(saved, vec![desktop.join("good.mp4")]);
+        // In the order of their names.
+        let good = desktop.join("good.mp4");
+        assert_eq!(saved, vec![Err("unreadable".to_owned()), Ok(good.clone())]);
         assert_eq!(leftovers(&work), vec![work.join("broken.mov")]);
-        assert_eq!(std::fs::read(&saved[0]).unwrap(), b"video");
+        assert_eq!(std::fs::read(&good).unwrap(), b"video");
         // A name taken meanwhile is left alone.
         let again = unfinished_path(&work, "good", "mov");
         std::fs::write(&again, b"second").unwrap();
-        let second =
-            deliver(&again, &saved[0], |from, to| std::fs::copy(from, to).map(|_| ()).map_err(|e| e.to_string()));
+        let second = deliver(&again, &good, |from, to| std::fs::copy(from, to).map(|_| ()).map_err(|e| e.to_string()));
         assert_eq!(second, Ok(desktop.join("good 2.mp4")));
         assert!(!again.exists());
         std::fs::remove_dir_all(&root).unwrap();

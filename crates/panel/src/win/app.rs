@@ -535,9 +535,10 @@ impl App {
         for tool in &self.tools {
             tool.stop();
         }
-        // A recording under way is saved first.
+        // A recording under way is saved first, with nothing left on screen meanwhile.
         drop(self.picker.take());
         drop(self.indicator.take());
+        self.hide();
         self.capture.borrow_mut().finish_before_quitting();
         self.flush();
         if self.settings().clear_on_quit
@@ -942,7 +943,7 @@ impl App {
     }
 
     fn capture_event(&self, event: Event) {
-        let ended = matches!(event, Event::Saved(_) | Event::Failed(_));
+        let ended = matches!(event, Event::Saved(_) | Event::CutShort(..) | Event::Failed(_));
         #[cfg(feature = "test-hooks")]
         eprintln!("recorder: {event:?}");
         self.capture.borrow_mut().handle(event);
@@ -956,7 +957,7 @@ impl App {
     /// Opens the folder with the saved file selected.
     pub fn reveal_capture(&self) {
         let saved = match self.capture.borrow().notice() {
-            Some(Notice::Saved(saved) | Notice::Recovered(saved)) => saved.clone(),
+            Some(Notice::Saved(saved) | Notice::Recovered(saved) | Notice::CutShort(saved, _)) => saved.clone(),
             _ => return,
         };
         system::reveal(&saved);

@@ -5,6 +5,7 @@ Status of each feature. Update this when something is verified.
 - **Unit** — covered by `cargo test` (runs on both platforms in CI).
 - **Mac** — exercised on a Mac with a separate test copy of the app. The recorder is also run on GitHub's Mac (macOS 15) by `scripts/test-macos-recorder.sh`.
 - **Win CI** — exercised by `scripts/test-windows.ps1` on a Windows build machine.
+- **Real recording** (`.github/workflows/devices.yml`) — the real permission requests and capture, with virtual microphones, on GitHub's macOS 15, macOS 26 and Windows machines. Counted in the Mac and Win CI columns below.
 - **Hands-on** — needs a person at a real computer; not yet done.
 
 ## The editor
@@ -34,14 +35,16 @@ Status of each feature. Update this when something is verified.
 | System Monitor reads only while its tab is shown | | ✓ | ✓ | |
 | Theme: System, Light or Dark, in the editor and the panel, kept in step | ✓ | ✓ (forced in the test copy) | ✓ | Changing the real Mac setting |
 | Editor opens compact and square, remembers size and place, maximizes, full screen | | partly (size) | ✓ | Full screen on a Mac |
-| Audio Recording: start, pause, resume, stop, level bars, M4A on the Desktop, dated names | ✓ (files, timing, encoding, levels) | ✓ (made-up sound) | ✓ (made-up sound) | **A real microphone and the permission request, both; long recordings** |
-| An audio recording is saved on quit and recovered after a crash | ✓ (cut-off files) | ✓ | ✓ | Power cut, sleep, unplugging a microphone |
-| A refused microphone is explained, with a way to the setting | | ✓ (pretended) | ✓ (pretended) | A real refusal, both |
+| Audio Recording: start, pause, resume, stop, level bars, M4A on the Desktop, dated names | ✓ (files, timing, encoding, levels) | ✓ (real capture, virtual microphone) | ✓ (made-up sound; real capture, virtual sound card) | **A physical microphone, both; long recordings** |
+| An audio recording is saved on quit and recovered after a crash | ✓ (cut-off files) | ✓ | ✓ | Power cut, sleep |
+| A recording that ends by itself says why | ✓ (what is shown) | | | Unplugging a microphone or display; a full disk |
+| Microphone permission on macOS: asked in the app's name, refused, allowed | | ✓ (macOS 15 and 26) | n/a | The first request after installing |
+| A refused or missing microphone is explained | | ✓ (real refusal) | ✓ (setting switched off; no sound card) | A real PC |
 | Screen Recording: entire screen and selected area, pause, 1440p limit, dated names, never overwriting | ✓ (sizes, names, timing, delivery) | ✓ | ✓ | **A real Windows PC; a second display; long recordings** |
 | The panel and its controls are left out of videos | | ✓ (GitHub's Mac) | ✓ (colors in the video checked) | Windows 10 |
 | A recording is saved on quit and recovered after a crash | ✓ (leftover files) | ✓ | ✓ | Power cut, sleep, screen lock, unplugging a display |
 | A video that can't be saved is kept, said to be kept, and saved at the next start | ✓ (kept) | ✓ | ✓ | A really full disk |
-| Screen recording permission on macOS: request and refusal | | | n/a | First recording after installing |
+| Screen recording permission on macOS: request and refusal | | ✓ (the request and the explanation) | n/a | Allowing it, then recording, after installing |
 | Quick Notes | ✓ | ✓ | typing is saved | |
 | Clipboard history: text, images, files | ✓ | ✓ (private clipboard) | ✓ | Real apps |
 | Skipping private copies, secrets, excluded apps | ✓ | ✓ | private mark and token | Password managers |

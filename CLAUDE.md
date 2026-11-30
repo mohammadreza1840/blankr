@@ -41,14 +41,14 @@ Windows is built and driven by `.github/workflows/ci.yml` (`scripts/test-windows
 
 Visitors download from GitHub Releases, and the owner's website links to the files directly. Follow [docs/releasing.md](docs/releasing.md):
 
-- Version in `Cargo.toml`, notes in `docs/release-notes/vX.Y.Z.md`, CI green on `main`, then push the tag `vX.Y.Z`. The workflow publishes and then verifies the downloads; the release is done when **Verify release** passes.
+- Version in `Cargo.toml`, notes in `docs/release-notes/vX.Y.Z.md`, **CI** and **Real recording** green on `main`, then push the tag `vX.Y.Z`. The workflow publishes and then verifies the downloads; the release is done when **Verify release** passes.
 - Never rename `blankr-macOS-universal.dmg`, `blankr-macOS.dmg`, `blankr-Windows-x64-Setup.exe` or `blankr-Windows-x64-portable.zip`: website links depend on them.
 - A change to shared code is finished only when both products are updated, tested and released: release here, move buddi's pin, release buddi. Editor-only changes release here alone.
 
 ## Safety
 
 - Test a Mac copy under a separate bundle id. Never change the system appearance, start a real event tap or keyboard hook, take focus or cover the user's work on their computer.
-- Recorder tests on someone's computer must not capture what is on their screen, listen to their microphone or write to their Desktop: use `CFFIXED_USER_HOME` and `BLANKR_TEST_DESKTOP_ONLY=1` (test builds only). Test builds make up their sound; never set `BLANKR_TEST_MICROPHONE=real` there.
+- Recorder tests on someone's computer must not capture what is on their screen, listen to their microphone or write to their Desktop: use `CFFIXED_USER_HOME` and `BLANKR_TEST_DESKTOP_ONLY=1` (test builds only). Test builds make up their sound; never set `BLANKR_TEST_MICROPHONE=real` there. The real permission and microphone paths are tested only on GitHub's machines (`devices.yml`, `scripts/test-macos-permissions.sh`, `scripts/test-windows-microphone.ps1`).
 - Test hooks (`test-hooks` feature) must never ship.
 - Never delete or overwrite people's notes, history or settings. Uninstallers keep them.
 - Keep downloads and build output inside the project folder (`scripts/cargo.sh`, not plain `cargo`, on macOS), and leave no copies, caches or test builds elsewhere on the computer.

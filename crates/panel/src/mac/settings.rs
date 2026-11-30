@@ -327,8 +327,10 @@ fn choose_apps() -> Vec<String> {
     panel.setAllowsMultipleSelection(true);
     panel.setMessage(Some(&ns(&format!("Choose apps whose copies {} should never record", product().name))));
     panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&ns("/Applications"), true)));
-    // A file chooser needs this program in front.
-    NSApplication::sharedApplication(mtm()).activate();
+    // A file chooser needs this program in front. `activate` is newer than the oldest
+    // macOS this runs on.
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm()).activateIgnoringOtherApps(true);
     if panel.runModal() != NSModalResponseOK {
         return Vec::new();
     }

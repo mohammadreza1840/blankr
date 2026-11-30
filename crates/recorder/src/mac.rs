@@ -288,6 +288,9 @@ fn close_file(shared: &Arc<Shared>) -> Result<PathBuf, String> {
                 state.writer.endSessionAtSourceTime(time(end.max(frame_time())));
                 state.writer.finishWritingWithCompletionHandler(&handler);
             }
+        } else {
+            // A writer that has failed will never say it is done.
+            drop(done);
         }
     }
     // A writer that failed, as on a full disk, still leaves a readable beginning.
@@ -466,7 +469,9 @@ fn fail(shared: &Arc<Shared>, message: String) {
     std::thread::spawn(move || {
         if let Some(outcome) = finish(&shared) {
             let event = match outcome {
-                Ok(path) => Event::Saved(path),
+                Ok(path) => Event::CutShort(path, message),
+                // What there is is kept, and why it couldn't be saved matters too.
+                Err(error) if error.ends_with(crate::text::KEPT) => Event::Failed(format!("{message}\n{error}")),
                 Err(_) => Event::Failed(message),
             };
             report(&shared, event);
@@ -665,7 +670,12 @@ pub fn recover(unfinished: &Path, video: &Path) -> Result<(), String> {
         let session = AVAssetExportSession::exportSessionWithAsset_presetName(&asset, AVAssetExportPresetPassthrough)
             .ok_or("The recording couldn\u{2019}t be read.")?;
         session.setOutputURL(Some(&file_url(video)));
-        session.setOutputFileType(AVFileTypeMPEG4);
+        // Asking for a kind of file this one can't become would end the program.
+        let mp4 = AVFileTypeMPEG4.ok_or("This Mac cannot write video.")?;
+        if !session.supportedFileTypes().containsObject(mp4) {
+            return Err("The recording couldn\u{2019}t be read.".to_owned());
+        }
+        session.setOutputFileType(Some(mp4));
         session.setShouldOptimizeForNetworkUse(true);
         let (done, wait) = channel();
         let handler = RcBlock::new(move || {
