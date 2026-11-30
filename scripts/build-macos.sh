@@ -23,7 +23,7 @@ for argument in "$@"; do
 done
 
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-BUILD="${BLANKR_BUILD:-11}"
+BUILD="${BLANKR_BUILD:-12}"
 BUNDLE_ID="${BLANKR_BUNDLE_ID:-com.blankr.app}"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"

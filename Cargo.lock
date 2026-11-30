@@ -10,7 +10,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "blankr-core"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "pulldown-cmark",
  "serde",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "blankr-editor"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "blankr-core",
  "blankr-ui",
@@ -38,7 +38,7 @@ dependencies = [
 
 [[package]]
 name = "blankr-menu"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "blankr-panel",
  "winresource",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "blankr-monitor"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "libc",
  "objc2",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "blankr-panel"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "blankr-core",
  "blankr-monitor",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "blankr-recorder"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "block2",
  "dispatch2",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "blankr-store"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "regex-lite",
  "rusqlite",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "blankr-ui"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "blankr-core",
  "block2",

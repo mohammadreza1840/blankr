@@ -7,6 +7,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "LogicLib.nsh"
 !include "file-types.nsh"
 
 !ifndef VERSION
@@ -53,6 +54,33 @@ VIAddVersionKey "LegalCopyright" "© 2026 ${PUBLISHER}. All rights reserved."
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+; A program can stay locked for a moment after it has closed: Windows on Arm holds on to
+; one while preparing it for next time. These wait for up to half a minute.
+!macro WaitUntilFree FILE
+  ${If} ${FileExists} "${FILE}"
+    ${For} $R0 1 60
+      ClearErrors
+      FileOpen $R1 "${FILE}" a
+      ${IfNot} ${Errors}
+        FileClose $R1
+        ${ExitFor}
+      ${EndIf}
+      Sleep 500
+    ${Next}
+  ${EndIf}
+!macroend
+
+!macro Remove FILE
+  ${For} $R0 1 60
+    ClearErrors
+    Delete "${FILE}"
+    ${IfNot} ${Errors}
+      ${ExitFor}
+    ${EndIf}
+    Sleep 500
+  ${Next}
+!macroend
+
 ; Asks a running copy to save and close before its files are replaced or removed.
 !macro CloseBlankr
   IfFileExists "$INSTDIR\blankr.exe" 0 +2
@@ -78,6 +106,8 @@ VIAddVersionKey "LegalCopyright" "© 2026 ${PUBLISHER}. All rights reserved."
 Section "blankr."
   !insertmacro CloseBlankr
   SetOutPath "$INSTDIR"
+  !insertmacro WaitUntilFree "$INSTDIR\blankr.exe"
+  !insertmacro WaitUntilFree "$INSTDIR\blankrPanel.exe"
   File "/oname=blankr.exe" "${BINARIES}\blankr.exe"
   File "/oname=blankrPanel.exe" "${BINARIES}\blankr-panel.exe"
   File "..\..\THIRD_PARTY_NOTICES.md"
@@ -111,8 +141,8 @@ SectionEnd
 ; Removes the program. Notes, history and settings in %APPDATA%\Blankr are kept.
 Section "Uninstall"
   !insertmacro CloseBlankr
-  Delete "$INSTDIR\blankr.exe"
-  Delete "$INSTDIR\blankrPanel.exe"
+  !insertmacro Remove "$INSTDIR\blankr.exe"
+  !insertmacro Remove "$INSTDIR\blankrPanel.exe"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
