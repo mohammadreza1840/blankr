@@ -34,7 +34,10 @@ Status of each feature. Update this when something is verified.
 | System Monitor reads only while its tab is shown | | ✓ | ✓ | |
 | Theme: System, Light or Dark, in the editor and the panel, kept in step | ✓ | ✓ (forced in the test copy) | ✓ | Changing the real Mac setting |
 | Editor opens compact and square, remembers size and place, maximizes, full screen | | partly (size) | ✓ | Full screen on a Mac |
-| Screen Recorder: entire screen and selected area, pause, 1440p limit, dated names, never overwriting | ✓ (sizes, names, timing, delivery) | ✓ | ✓ | **A real Windows PC; a second display; long recordings** |
+| Audio Recording: start, pause, resume, stop, level bars, M4A on the Desktop, dated names | ✓ (files, timing, encoding, levels) | ✓ (made-up sound) | ✓ (made-up sound) | **A real microphone and the permission request, both; long recordings** |
+| An audio recording is saved on quit and recovered after a crash | ✓ (cut-off files) | ✓ | ✓ | Power cut, sleep, unplugging a microphone |
+| A refused microphone is explained, with a way to the setting | | ✓ (pretended) | ✓ (pretended) | A real refusal, both |
+| Screen Recording: entire screen and selected area, pause, 1440p limit, dated names, never overwriting | ✓ (sizes, names, timing, delivery) | ✓ | ✓ | **A real Windows PC; a second display; long recordings** |
 | The panel and its controls are left out of videos | | ✓ (GitHub's Mac) | ✓ (colors in the video checked) | Windows 10 |
 | A recording is saved on quit and recovered after a crash | ✓ (leftover files) | ✓ | ✓ | Power cut, sleep, screen lock, unplugging a display |
 | A video that can't be saved is kept, said to be kept, and saved at the next start | ✓ (kept) | ✓ | ✓ | A really full disk |
