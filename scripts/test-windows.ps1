@@ -1151,8 +1151,10 @@ try {
                 "the pause is left out ($($facts.Seconds) s of about $([math]::Round($expected, 1)) s)"
             $measurements.Add("Audio recording: $((Get-Item $sound).Length) bytes for $($facts.Seconds) s")
         }
-        $unfinished = @(Get-ChildItem (Join-Path $data "Recordings in progress") -ErrorAction SilentlyContinue)
-        Check ($unfinished.Count -eq 0) "nothing unfinished is left behind"
+        # Only sound: the video that couldn't be saved is still kept for the next start.
+        $unfinished = @(Get-ChildItem (Join-Path $data "Recordings in progress") -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match "\.(wav|m4a)$" })
+        Check ($unfinished.Count -eq 0) "no unfinished sound is left behind"
         Press $window "Screen Recording"
         Check (Wait-For { [bool](Button-Named $window "Entire screen, selected") } 5) "the screen can be chosen again"
     } catch { Stopped "Audio Recording" $_ }

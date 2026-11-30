@@ -27,25 +27,32 @@ start_panel() {
   sleep 5
 }
 
-# Sound, through the panel: four seconds, three more paused, two more. Then one that is
-# cut off by the panel dying, which the next start saves.
+# Sound, through the panel: a few seconds, three paused, two more. Then one that is
+# cut off by the panel dying, which the next start saves. The steps are timed, because
+# a build machine can be slow between them.
+now() { perl -MTime::HiRes=time -e 'printf "%.2f", time'; }
 start_panel
 post kind:audio
+began=$(now)
 post record
 sleep 4
 screencapture -x "$OUT/mac-recording-sound.png"
+paused=$(now)
 post pause
 sleep 3
+resumed=$(now)
 post pause
 sleep 2
+ended=$(now)
 post stop
 sleep 4
+expected="$(awk "BEGIN { printf \"%.1f\", ($ended - $began) - ($resumed - $paused) }")"
 sounds=("$WORK/home/Desktop/"*" audio "*.m4a)
 [[ -f ${sounds[0]} ]] || { echo "FAILED: the panel saved no sound" >&2; exit 1; }
 seconds="$(afinfo "${sounds[0]}" | awk '/estimated duration/ { print $3 }')"
-echo "sound: ${seconds}s, $(stat -f %z "${sounds[0]}") bytes" | tee "$OUT/sound.txt"
-awk -v s="$seconds" 'BEGIN { exit !(s > 4.5 && s < 8) }' ||
-  { echo "FAILED: about six seconds expected, without the pause" >&2; exit 1; }
+echo "sound: ${seconds}s of about ${expected}s, $(stat -f %z "${sounds[0]}") bytes" | tee "$OUT/sound.txt"
+awk -v s="$seconds" -v e="$expected" 'BEGIN { exit !(s > e - 2.5 && s < e + 0.7) }' ||
+  { echo "FAILED: the length should be the time recorded, without the pause" >&2; exit 1; }
 post record
 sleep 5
 kill -9 $PANEL
