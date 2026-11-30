@@ -2,9 +2,9 @@
 
 A minimal notes app for **macOS** and **Windows**: open it, write, close. Nothing else in the way. Written in Rust, using each system's own controls, with no bundled browser and no account.
 
-[![blankr. launch video: type a note, close it and it's already on your Desktop; the formatting panel, code and Markdown viewing, and dark mode](docs/media/blankr-launch.gif)](docs/media/blankr-launch.mp4)
+[![blankr. video: write and close a note, code and Markdown, Liquid Glass, the menu bar panel with screen and audio recording, and how version 2 measures up](docs/media/blankr-launch.jpg)](docs/media/blankr-launch.mp4)
 
-<sub>▶ The 25-second launch video, playing silently above. [Watch it with sound (MP4)](docs/media/blankr-launch.mp4).</sub>
+<sub>▶ [Watch the 51-second video (MP4)](docs/media/blankr-launch.mp4).</sub>
 
 ## Download and install
 
