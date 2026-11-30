@@ -19,7 +19,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use blankr_recorder::{
-    Area, Event, LocalTime, Recording, Request, UNFINISHED, allowed, describe, displays, file_stem, free_path,
+    Area, Event, LocalTime, Recording, Request, UNFINISHED, VIDEO, allowed, describe, displays, file_stem, free_path,
     leftovers, local_time, recover, recover_files, unfinished_path, video_size, work_folder,
 };
 
@@ -142,7 +142,7 @@ fn main() {
         area,
         size,
         unfinished: unfinished_path(&work, &stem, UNFINISHED),
-        finished: free_path(&desktop, &stem),
+        finished: free_path(&desktop, &stem, VIDEO),
     };
     let recording = Recording::start(&request, |event| {
         if let Event::Failed(message) = event {

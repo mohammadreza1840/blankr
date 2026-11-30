@@ -153,12 +153,12 @@ define_class!(
             with(App::flush);
         }
 
-        // The screen locking, sleeping or changing hands.
+        // The screen locking or sleeping.
         #[unsafe(method(blankrScreenAway:))]
         fn screen_away(&self, _notification: &NSNotification) {
             tools::cleaning::finish();
-            // A recording is not left running behind a locked screen.
-            with(App::stop_capture);
+            // The screen is not recorded behind a lock.
+            with(App::stop_screen_capture);
         }
 
         #[unsafe(method(applicationDidChangeScreenParameters:))]
@@ -172,12 +172,16 @@ fn observe_system(delegate: &Delegate) {
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     // SAFETY: AppKit's notification names; the delegate lives as long as the program.
     unsafe {
-        for name in [NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification] {
+        // Sleeping, switching off, or the computer changing hands.
+        for name in [
+            NSWorkspaceWillPowerOffNotification,
+            NSWorkspaceWillSleepNotification,
+            NSWorkspaceSessionDidResignActiveNotification,
+        ] {
             center.addObserver_selector_name_object(delegate, sel!(blankrSystemWillStop:), Some(name), None);
         }
-        for name in [NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification] {
-            center.addObserver_selector_name_object(delegate, sel!(blankrScreenAway:), Some(name), None);
-        }
+        let asleep = NSWorkspaceScreensDidSleepNotification;
+        center.addObserver_selector_name_object(delegate, sel!(blankrScreenAway:), Some(asleep), None);
         let system_wide = NSDistributedNotificationCenter::defaultCenter();
         for name in ["com.apple.screenIsLocked", "com.apple.screensaver.didstart"] {
             let name = blankr_ui::mac::ns(name);

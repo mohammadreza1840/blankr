@@ -357,7 +357,7 @@ fn keep_beating(shared: Weak<Shared>) {
 
 type Writer = (Retained<AVAssetWriter>, Retained<AVAssetWriterInput>, Retained<AVAssetWriterInputPixelBufferAdaptor>);
 
-fn file_url(path: &Path) -> Retained<NSURL> {
+pub(crate) fn file_url(path: &Path) -> Retained<NSURL> {
     NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
 }
 

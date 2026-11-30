@@ -7,7 +7,8 @@
 #   cargo build --features blankr-editor/test-hooks,blankr-panel/test-hooks
 #   pwsh scripts/test-windows.ps1 -Binaries target\debug -Output test-results
 #
-# The screen is recorded to a Desktop folder of the test's own.
+# The screen is recorded to a Desktop folder of the test's own. Sound is made up by the
+# test build; no microphone is used.
 #
 # buddi, the panel as a product of its own, is tested by the same script:
 #
@@ -544,6 +545,14 @@ function New-Video($before) {
     if ($found) { Videos | Where-Object { $_ -notin $before } | Select-Object -First 1 }
 }
 
+# The same for recordings of sound.
+function Sounds { @(Get-ChildItem $desktopFolder -Filter "*.m4a" | ForEach-Object { $_.FullName }) }
+
+function New-Sound($before) {
+    $found = Wait-For { @(Sounds | Where-Object { $_ -notin $before }).Count -gt 0 } 45
+    if ($found) { Sounds | Where-Object { $_ -notin $before } | Select-Object -First 1 }
+}
+
 # Read from the MP4 itself: its index holds the length in "mvhd" and the picture's
 # size at the end of "tkhd". The index comes after the pictures, so it is looked for
 # from the end.
@@ -760,7 +769,7 @@ try {
     try {
         Write-Host "Tabs and System Monitor"
         Panel-Send "showPanel" "notes"
-        $tabNames = "Quick Notes", "Clipboard History", "System Monitor", "Screen Recorder", "Other"
+        $tabNames = "Quick Notes", "Clipboard History", "System Monitor", "Recorder", "Other"
         $tabs = @(foreach ($name in $tabNames) { Button-Named $window $name })
         Check ($tabs.Count -eq 5) "the panel has five tabs"
         $lefts = @($tabs | ForEach-Object { $_.Area.Left })
@@ -783,7 +792,7 @@ try {
                 Rest 0.5
                 Window-Shot $window "panel-tab-system-$theme-end"
             }
-            Press $window "Screen Recorder"
+            Press $window "Recorder"
             Window-Shot $window "panel-tab-recorder-$theme"
             Press $window "Other"
             Window-Shot $window "panel-tab-other-$theme"
@@ -936,6 +945,7 @@ try {
         Write-Host "Screen Recorder"
         $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
         Panel-Send "showPanel" "recorder"
+        Check ([bool](Button-Named $window "Screen Recording, selected")) "screen recording is chosen to begin with"
         Check ([bool](Button-Named $window "Entire screen, selected")) "the entire screen is chosen to begin with"
         Check ([bool](Button-Named $window "Record")) "there is a Record button"
         $halves = Open-Halves
@@ -1097,6 +1107,57 @@ try {
     if ($halves) { $halves.Close(); $halves.Dispose() }
 
     try {
+        Write-Host "Audio Recording"
+        Panel-Send "showPanel" "recorder"
+        Check (Wait-For { [Native]::IsWindowVisible($window) } 5) "the panel is open"
+        Press $window "Audio Recording"
+        Check (Wait-For { [bool](Button-Named $window "Audio Recording, selected") } 5) "audio recording can be chosen"
+        Check (-not (Button-Named $window "Entire screen, selected")) "without the screen's choices"
+        Window-Shot $window "panel-recorder-audio"
+        $before = Sounds
+        $whole = [System.Diagnostics.Stopwatch]::StartNew()
+        Press $window "Record"
+        Check (Wait-For { [Native]::Shown("Blankr.Indicator") -ne [IntPtr]::Zero } 15) `
+            "a recording indicator appears"
+        $indicator = [Native]::Shown("Blankr.Indicator")
+        Check ([Native]::IsWindowVisible($window)) "and the panel stays open"
+        Rest 3
+        Panel-Send "testCapture" "show"
+        $heard = @(Lines "panel" "recorder show: Recording") | Select-Object -Last 1
+        Check ($heard -match "loudest (0\.[1-9]|1\.)") "the level display hears the sound ($heard)"
+        Window-Shot $window "panel-recorder-audio-recording"
+        $paused = [System.Diagnostics.Stopwatch]::StartNew()
+        Press $indicator "Pause"
+        Check (Wait-For { [bool](Button-Named $window "Resume") } 5) "pausing shows in the panel too"
+        Rest 3
+        Window-Shot $window "panel-recorder-audio-paused"
+        $paused.Stop()
+        Press $window "Resume"
+        Check (Wait-For { [bool](Button-Named $indicator "Pause") } 5) "and it can be resumed from there"
+        Rest 1.5
+        $whole.Stop()
+        Press $window "Stop"
+        $sound = New-Sound $before
+        Check ([bool]$sound) "stopping saves a sound file to the Desktop"
+        Check (Wait-For { [Native]::Shown("Blankr.Indicator") -eq [IntPtr]::Zero } 10) "the indicator goes away"
+        Check (Wait-For { [bool](Button-Named $window "Show in folder") } 10) "the panel says where it was saved"
+        Window-Shot $window "panel-recorder-audio-saved"
+        if ($sound) {
+            $pattern = "^" + [regex]::Escape($ProductName) + " audio \d{4}-\d\d-\d\d at \d\d\.\d\d\.\d\d( \d+)?\.m4a$"
+            Check ((Split-Path -Leaf $sound) -cmatch $pattern) "it is named by date and time ($(Split-Path -Leaf $sound))"
+            $facts = Video-Facts $sound
+            $expected = $whole.Elapsed.TotalSeconds - $paused.Elapsed.TotalSeconds
+            Check ($facts.Seconds -gt $expected - 2.5 -and $facts.Seconds -lt $expected + 0.7) `
+                "the pause is left out ($($facts.Seconds) s of about $([math]::Round($expected, 1)) s)"
+            $measurements.Add("Audio recording: $((Get-Item $sound).Length) bytes for $($facts.Seconds) s")
+        }
+        $unfinished = @(Get-ChildItem (Join-Path $data "Recordings in progress") -ErrorAction SilentlyContinue)
+        Check ($unfinished.Count -eq 0) "nothing unfinished is left behind"
+        Press $window "Screen Recording"
+        Check (Wait-For { [bool](Button-Named $window "Entire screen, selected") } 5) "the screen can be chosen again"
+    } catch { Stopped "Audio Recording" $_ }
+
+    try {
         Write-Host "Idle, quitting and starting again"
         Panel-Send "showPanel" "other"
         Panel-Send "testKey" "27,0"   # Escape
@@ -1164,8 +1225,41 @@ try {
         $window = Panel-Window
         Check (Wait-For { [bool](Button-Named (Panel-Window) "Show in folder") } 10) "and says so"
         Window-Shot (Panel-Window) "panel-recorder-recovered"
+        Panel-Send "testCapture" "kind:audio"
+        $before = Sounds
+        Panel-Send "testCapture" "record"
+        Rest 6
+        Stop-Process -Id $panel.Id -Force
+        $panel.WaitForExit(10000) | Out-Null
+        Check (@(Sounds | Where-Object { $_ -notin $before }).Count -eq 0) "killed sound is not on the Desktop yet"
+        $panel = Start-Program $panelProgram @("--show", "recorder") "panel-audio-recover"
+        $sound = New-Sound $before
+        Check ([bool]$sound) "the next start saves what had been heard"
+        if ($sound) {
+            $facts = Video-Facts $sound
+            Check ($facts.Seconds -gt 2) "most of it survived ($($facts.Seconds) s of about 6 s)"
+        }
         Panel-Send "quitPanel" "update"
         Check ($panel.WaitForExit(10000)) "and quits"
+
+        # As when Windows doesn't allow the microphone.
+        $env:BLANKR_TEST_MICROPHONE = "denied"
+        try {
+            $panel = Start-Program $panelProgram @("--show", "recorder") "panel-audio-denied"
+            Check (Wait-For { (Panel-Window) -ne [IntPtr]::Zero }) "the helper starts"
+            Rest 1
+            $before = Sounds
+            Panel-Send "testCapture" "record"
+            Check (Wait-For { [bool](Button-Named (Panel-Window) "Open Settings") } 10) `
+                "a refused microphone is explained"
+            Window-Shot (Panel-Window) "panel-recorder-denied"
+            Check (@(Sounds | Where-Object { $_ -notin $before }).Count -eq 0) "and nothing is saved"
+            $unfinished = @(Get-ChildItem (Join-Path $data "Recordings in progress") -ErrorAction SilentlyContinue)
+            Check ($unfinished.Count -eq 0) "or left behind"
+            Panel-Send "testCapture" "kind:screen"
+            Panel-Send "quitPanel" "update"
+            Check ($panel.WaitForExit(10000)) "and the helper quits"
+        } finally { Remove-Item Env:\BLANKR_TEST_MICROPHONE }
     } catch { Stopped "Recording through quitting and crashes" $_ }
     if ($halves) { $halves.Close(); $halves.Dispose() }
 

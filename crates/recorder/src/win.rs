@@ -4,7 +4,7 @@
 
 mod encode;
 mod picture;
-mod video;
+pub(crate) mod video;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

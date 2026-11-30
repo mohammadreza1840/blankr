@@ -34,7 +34,7 @@ const TABS: [(&str, &str, Page); 5] = [
     ("Quick Notes", "\u{E70B}", Page::Notes),
     ("Clipboard History", "\u{E77F}", Page::Clipboard),
     ("System Monitor", "\u{E9D9}", Page::System),
-    (blankr_recorder::text::TAB, "\u{E714}", Page::Recorder),
+    (blankr_recorder::text::TAB, "\u{E7C8}", Page::Recorder),
     ("Other", "\u{E71D}", Page::Other),
 ];
 const TAB_WIDTH: f64 = 44.0;

@@ -1,15 +1,24 @@
-//! What a panel does with the recorder: one recording at a time, what to show about
-//! it, and how the last one ended. Both systems' panels draw this.
+//! What a panel does with the recorder: one recording at a time, of the screen or of
+//! sound, what to show about it, and how the last one ended. Both systems' panels draw
+//! this.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::{
-    Area, Clock, Display, Event, Recording, Request, UNFINISHED, file_stem, free_path, local_time, unfinished_path,
-    video_size,
+    Area, Clock, Display, Event, Recording, Request, UNFINISHED, VIDEO, audio, audio_stem, file_stem, free_path,
+    local_time, unfinished_path, video_size,
 };
 
-/// Where videos are kept while they are made, and where they end up.
+/// What is recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Screen,
+    Audio,
+}
+
+/// Where recordings are kept while they are made, and where they end up.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Folders {
     pub work: PathBuf,
@@ -19,7 +28,7 @@ pub struct Folders {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Ready,
-    /// Waiting for the first picture.
+    /// Waiting for the first picture or sound.
     Starting,
     Recording,
     Paused,
@@ -33,12 +42,62 @@ pub enum Notice {
     /// A recording an earlier run didn't finish, saved now.
     Recovered(PathBuf),
     Failed(String),
-    /// macOS has to allow recording first.
+    /// It never began, for this reason.
+    NotStarted(String),
+    /// macOS has to allow recording the screen first.
     Permission,
+    /// The system has to allow the microphone first.
+    MicrophonePermission,
+}
+
+impl Notice {
+    /// Whether this is about starting a recording, and so of no interest once
+    /// something else is chosen.
+    pub fn about_starting(&self) -> bool {
+        matches!(self, Notice::NotStarted(_) | Notice::Permission | Notice::MicrophonePermission)
+    }
+}
+
+/// The recording under way.
+enum Current {
+    Screen(Recording),
+    Audio(audio::Recording),
+}
+
+impl Current {
+    fn pause(&self) {
+        match self {
+            Current::Screen(recording) => recording.pause(),
+            Current::Audio(recording) => recording.pause(),
+        }
+    }
+
+    fn resume(&self) {
+        match self {
+            Current::Screen(recording) => recording.resume(),
+            Current::Audio(recording) => recording.resume(),
+        }
+    }
+
+    fn stop(&self) {
+        match self {
+            Current::Screen(recording) => recording.stop(),
+            Current::Audio(recording) => recording.stop(),
+        }
+    }
+
+    fn stop_now(&self) -> Result<PathBuf, String> {
+        match self {
+            Current::Screen(recording) => recording.stop_now(),
+            Current::Audio(recording) => recording.stop_now(),
+        }
+    }
 }
 
 pub struct Session {
-    current: Option<Recording>,
+    current: Option<Current>,
+    /// What is being recorded, or was last.
+    kind: Kind,
     phase: Phase,
     clock: Clock,
     notice: Option<Notice>,
@@ -51,6 +110,7 @@ impl Default for Session {
     fn default() -> Session {
         Session {
             current: None,
+            kind: Kind::Screen,
             phase: Phase::Ready,
             clock: Clock::start(Instant::now()),
             notice: None,
@@ -63,6 +123,19 @@ impl Default for Session {
 impl Session {
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    /// What is being recorded, or was last.
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// How loud the sound being recorded was lately, oldest first, from 0 to 1.
+    pub fn levels(&self) -> Vec<f32> {
+        match &self.current {
+            Some(Current::Audio(recording)) => recording.levels(),
+            _ => Vec::new(),
+        }
     }
 
     /// Whether a recording is under way or being saved.
@@ -110,16 +183,35 @@ impl Session {
             area,
             size,
             unfinished: unfinished_path(&folders.work, &stem, UNFINISHED),
-            finished: free_path(&folders.desktop, &stem),
+            finished: free_path(&folders.desktop, &stem, VIDEO),
         };
-        (self.size, self.area, self.notice) = (size, area.is_some(), None);
+        (self.kind, self.size, self.area, self.notice) = (Kind::Screen, size, area.is_some(), None);
         match Recording::start(&request, on_event) {
-            Ok(recording) => {
-                self.current = Some(recording);
-                self.phase = Phase::Starting;
-            }
-            Err(message) => self.notice = Some(Notice::Failed(message)),
+            Ok(recording) => self.began(Current::Screen(recording)),
+            Err(message) => self.notice = Some(Notice::NotStarted(message)),
         }
+    }
+
+    /// Records the default microphone. Ask for the permission first, where
+    /// [`audio::access`] says to.
+    pub fn start_audio(&mut self, product: &str, folders: &Folders, on_event: impl Fn(Event) + Send + Sync + 'static) {
+        if self.busy() {
+            return;
+        }
+        let stem = audio_stem(product, local_time());
+        let unfinished = unfinished_path(&folders.work, &stem, audio::UNFINISHED);
+        let finished = free_path(&folders.desktop, &stem, audio::EXTENSION);
+        (self.kind, self.notice) = (Kind::Audio, None);
+        match audio::Recording::start(&unfinished, &finished, on_event) {
+            Ok(recording) => self.began(Current::Audio(recording)),
+            Err(audio::Problem::Denied) => self.notice = Some(Notice::MicrophonePermission),
+            Err(audio::Problem::Failed(message)) => self.notice = Some(Notice::NotStarted(message)),
+        }
+    }
+
+    fn began(&mut self, recording: Current) {
+        self.current = Some(recording);
+        self.phase = Phase::Starting;
     }
 
     pub fn pause_or_resume(&mut self) {
@@ -139,7 +231,7 @@ impl Session {
         }
     }
 
-    /// Ends the recording; the video arrives as an event.
+    /// Ends the recording; the file arrives as an event.
     pub fn stop(&mut self) {
         if let Some(recording) = &self.current
             && self.phase != Phase::Saving
@@ -158,11 +250,11 @@ impl Session {
                     self.phase = Phase::Recording;
                 }
             }
-            Event::Saved(video) => self.end(Notice::Saved(video)),
+            Event::Saved(file) => self.end(Notice::Saved(file)),
             Event::Failed(message) => self.end(Notice::Failed(message)),
-            Event::Recovered(video) => {
+            Event::Recovered(file) => {
                 if !self.busy() {
-                    self.notice = Some(Notice::Recovered(video));
+                    self.notice = Some(Notice::Recovered(file));
                 }
             }
         }
@@ -178,7 +270,7 @@ impl Session {
     pub fn finish_before_quitting(&mut self) {
         if let Some(recording) = self.current.take() {
             let notice = match recording.stop_now() {
-                Ok(video) => Notice::Saved(video),
+                Ok(file) => Notice::Saved(file),
                 Err(message) => Notice::Failed(message),
             };
             self.end(notice);

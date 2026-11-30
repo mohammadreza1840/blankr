@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use blankr_core::VERSION;
 use blankr_core::theme::{Appearance, Look};
 use blankr_core::tools::{Id, Note, Tool};
-use blankr_recorder::session::{Folders, Notice, Phase, Session};
+use blankr_recorder::session::{Folders, Kind, Notice, Phase, Session};
 use blankr_recorder::{Display, Event, format_elapsed};
 use blankr_store::privacy::TextRules;
 use blankr_store::{Clipboard, Hotkey, Notes, Settings, Tab, now};
@@ -48,6 +48,10 @@ const SHOW_NOTES_HOTKEY: i32 = 2;
 const CAPTURE_TICK: f64 = 0.25;
 /// Where the settings keep whether an area is to be chosen.
 const CAPTURE_AREA: &str = "recorder.area";
+/// The setting that remembers whether sound is recorded rather than the screen.
+const CAPTURE_AUDIO: &str = "recorder.audio";
+/// How often the level display moves: once for each of its bars.
+const METER_TICK: f64 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -171,6 +175,8 @@ pub struct App {
     picker: RefCell<Option<Picker>>,
     indicator: RefCell<Option<Indicator>>,
     capture_timer: Cell<Option<usize>>,
+    /// Moves the level display, only while it can be seen.
+    meter_timer: Cell<Option<usize>>,
     /// What the tray icon shows, so it is only told of changes.
     tray_shown: RefCell<(String, tray::Mark)>,
 }
@@ -257,6 +263,7 @@ impl App {
             picker: RefCell::default(),
             indicator: RefCell::default(),
             capture_timer: Cell::new(None),
+            meter_timer: Cell::new(None),
             tray_shown: RefCell::new((String::new(), tray::Mark::App)),
         })
     }
@@ -382,7 +389,7 @@ impl App {
                 if matches!(wparam.0, WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT) {
                     tools::cleaning::finish();
                     tools::keep_awake::session_locked(true);
-                    self.interrupt_capture();
+                    self.interrupt_capture(wparam.0 != WTS_SESSION_LOCK);
                     // Nobody is looking.
                     if let Some(ui) = self.ui.get() {
                         ui.system.stop();
@@ -411,7 +418,7 @@ impl App {
             WM_POWERBROADCAST => {
                 if wparam.0 == PBT_APMSUSPEND as usize {
                     tools::cleaning::finish();
-                    self.interrupt_capture();
+                    self.interrupt_capture(true);
                     self.flush();
                 }
                 Some(LRESULT(1))
@@ -810,7 +817,25 @@ impl App {
         }
     }
 
-    // Screen Recorder
+    // Recorder
+
+    /// What the Record button records.
+    fn capture_kind(&self) -> Kind {
+        if self.settings.borrow().tool_choices.get(CAPTURE_AUDIO) == Some(&1) { Kind::Audio } else { Kind::Screen }
+    }
+
+    pub fn set_capture_kind(&self, kind: Kind) {
+        self.change_settings(|s| {
+            s.tool_choices.insert(CAPTURE_AUDIO.to_owned(), u32::from(kind == Kind::Audio));
+        });
+        let mut capture = self.capture.borrow_mut();
+        // Why the other kind couldn't start no longer matters.
+        if capture.notice().is_some_and(Notice::about_starting) {
+            capture.set_notice(None);
+        }
+        drop(capture);
+        self.refresh_recorder();
+    }
 
     pub fn capture_area_mode(&self) -> bool {
         self.settings.borrow().tool_choices.get(CAPTURE_AREA) == Some(&1)
@@ -838,6 +863,9 @@ impl App {
     pub fn record_pressed(&self) {
         if self.capture.borrow().busy() || self.picker.borrow().is_some() {
             return;
+        }
+        if self.capture_kind() == Kind::Audio {
+            return self.begin_audio();
         }
         let displays = blankr_recorder::displays();
         let Some(display) = self.capture_display(&displays).cloned() else { return };
@@ -871,10 +899,22 @@ impl App {
         let events = recorder::listener(self.hub);
         self.capture.borrow_mut().start(product().name, &capture_folders(), display, area, events);
         if self.capture.borrow().busy() {
-            let indicator = Indicator::open(display);
+            let indicator = Indicator::open(display, true);
             drop(self.indicator.replace(indicator));
         } else {
             self.show(Page::Recorder);
+        }
+        self.capture_changed();
+    }
+
+    /// Records sound. The panel stays where it is.
+    fn begin_audio(&self) {
+        let events = recorder::listener(self.hub);
+        self.capture.borrow_mut().start_audio(product().name, &capture_folders(), events);
+        if self.capture.borrow().busy() {
+            let displays = blankr_recorder::displays();
+            let main = displays.iter().find(|d| d.main);
+            drop(self.indicator.replace(main.and_then(|d| Indicator::open(d, false))));
         }
         self.capture_changed();
     }
@@ -889,10 +929,14 @@ impl App {
         self.capture_changed();
     }
 
-    /// The screen is being locked or the computer is going to sleep: save what there is.
-    fn interrupt_capture(&self) {
+    /// The screen is being locked, the computer is going to sleep or it is changing
+    /// hands: save what there is. Behind a lock alone, sound carries on.
+    fn interrupt_capture(&self, sound_too: bool) {
         drop(self.picker.take());
-        if self.capture.borrow().busy() {
+        let capture = self.capture.borrow();
+        let stop = capture.busy() && (sound_too || capture.kind() == Kind::Screen);
+        drop(capture);
+        if stop {
             self.stop_capture();
         }
     }
@@ -903,19 +947,19 @@ impl App {
         eprintln!("recorder: {event:?}");
         self.capture.borrow_mut().handle(event);
         self.capture_changed();
-        // Say where the video went, also when the recording ended by itself.
+        // Say where the file went, also when the recording ended by itself.
         if ended {
             self.show(Page::Recorder);
         }
     }
 
-    /// Opens the folder with the saved video selected.
+    /// Opens the folder with the saved file selected.
     pub fn reveal_capture(&self) {
-        let video = match self.capture.borrow().notice() {
-            Some(Notice::Saved(video) | Notice::Recovered(video)) => video.clone(),
+        let saved = match self.capture.borrow().notice() {
+            Some(Notice::Saved(saved) | Notice::Recovered(saved)) => saved.clone(),
             _ => return,
         };
-        system::reveal(&video);
+        system::reveal(&saved);
     }
 
     /// The recording started, paused, resumed or ended.
@@ -940,6 +984,32 @@ impl App {
         }
         self.capture_tick();
         self.refresh_recorder();
+        self.update_meter();
+    }
+
+    /// Runs the level display while sound is being recorded and there is someone to see it.
+    fn update_meter(&self) {
+        let capture = self.capture.borrow();
+        let wanted = capture.kind() == Kind::Audio
+            && capture.phase() == Phase::Recording
+            && self.page.get() == Page::Recorder
+            && self.ui.get().is_some_and(|ui| ui.window.visible());
+        drop(capture);
+        match (wanted, self.meter_timer.get()) {
+            (true, None) => self.meter_timer.set(Some(every(METER_TICK, || {
+                super::with(|app| {
+                    if let Some(ui) = app.ui.get() {
+                        let levels = app.capture.borrow().levels();
+                        ui.recorder.meter(levels);
+                    }
+                });
+            }))),
+            (false, Some(timer)) => {
+                stop_timer(timer);
+                self.meter_timer.set(None);
+            }
+            _ => {}
+        }
     }
 
     fn capture_tick(&self) {
@@ -967,7 +1037,10 @@ impl App {
         let panel_left_out = self.indicator.borrow().is_some();
         let state = {
             let capture = self.capture.borrow();
+            let kind = if capture.phase() == Phase::Ready { self.capture_kind() } else { capture.kind() };
             recorder::State {
+                kind,
+                levels: capture.levels(),
                 phase: capture.phase(),
                 elapsed: capture.elapsed(),
                 picture: capture.picture(),
@@ -981,16 +1054,18 @@ impl App {
         ui.recorder.rebuild(&state, ui.window.scale());
     }
 
-    /// Drives the recorder as the pointer would: "record", "pause", "stop", "mode:area",
-    /// "mode:whole", "drag:x1,y1,x2,y2" (screen pixels) or "confirm". "visible" lets
-    /// screenshots show the panel's windows again.
+    /// Drives the recorder as the pointer would: "record", "pause", "stop", "kind:audio",
+    /// "kind:screen", "mode:area", "mode:whole", "drag:x1,y1,x2,y2" (screen pixels),
+    /// "confirm" or "show". "visible" lets screenshots show the panel's windows again.
     #[cfg(feature = "test-hooks")]
     fn test_capture(&self, command: &str) {
         match command.split_once(':').unwrap_or((command, "")) {
             ("record", _) => self.record_pressed(),
+            ("show", _) => self.show(Page::Recorder),
             ("visible", _) => recorder::hide_from_capture(false),
             ("pause", _) => self.pause_capture(),
             ("stop", _) => self.stop_capture(),
+            ("kind", which) => self.set_capture_kind(if which == "audio" { Kind::Audio } else { Kind::Screen }),
             ("mode", which) => self.set_capture_area_mode(which == "area"),
             ("drag", corners) => {
                 let c: Vec<i32> = corners.split(',').filter_map(|n| n.parse().ok()).collect();
@@ -1006,8 +1081,9 @@ impl App {
             _ => eprintln!("unknown recorder command {command}"),
         }
         let capture = self.capture.borrow();
+        let loudest = capture.levels().into_iter().fold(0.0_f32, f32::max);
         eprintln!(
-            "recorder {command}: {:?}, {}, notice {:?}",
+            "recorder {command}: {:?}, {}, notice {:?}, loudest {loudest:.2}",
             capture.phase(),
             format_elapsed(capture.elapsed()),
             capture.notice()
@@ -1124,6 +1200,7 @@ impl App {
                 Phase::Ready => {}
                 Phase::Paused => return format!("{name} \u{2014} recording paused at {time}"),
                 Phase::Saving => return format!("{name} \u{2014} saving the recording"),
+                _ if capture.kind() == Kind::Audio => return format!("{name} \u{2014} recording audio, {time}"),
                 _ => return format!("{name} \u{2014} recording the screen, {time}"),
             }
         }
@@ -1251,12 +1328,16 @@ impl App {
             ui.window.place_near(tray::position(self.hub));
             ui.layout();
         }
-        if self.capture.borrow().busy() {
+        let capture = self.capture.borrow();
+        let filming = capture.busy() && capture.kind() == Kind::Screen;
+        drop(capture);
+        if filming {
             recorder::hide_from_capture(true);
         }
         ui.window.show();
         dismiss::watch(self.hub, true);
         self.load_page(page, !was_visible);
+        self.update_meter();
     }
 
     /// The screens or their scaling changed: put an open panel back in place.
@@ -1343,6 +1424,7 @@ impl App {
         self.stop_recording();
         ui.notes.flush(&self.notes);
         ui.window.hide();
+        self.update_meter();
         dismiss::watch(self.hub, false);
         ui.system.stop();
         // A day's backup, taken while nobody is typing.

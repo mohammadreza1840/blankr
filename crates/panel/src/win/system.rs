@@ -166,6 +166,10 @@ pub fn set_open_at_login(open: bool) -> Result<(), String> {
     set.ok().map_err(|e| e.message())
 }
 
+pub fn open_microphone_settings() {
+    shell_open("ms-settings:privacy-microphone");
+}
+
 pub fn open_startup_settings() {
     shell_open("ms-settings:startupapps");
 }

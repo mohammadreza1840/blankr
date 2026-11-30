@@ -1,15 +1,17 @@
-//! The "Screen Recorder" tab: choose the screen or an area and record; pause and stop;
-//! then find the video on the Desktop. Also here: bringing what a recording reports back
-//! to the panel's thread, and keeping the panel's windows out of the video.
+//! The "Recorder" tab: choose the screen, an area of it, or the microphone and record;
+//! pause and stop; then find the file on the Desktop. Also here: bringing what a
+//! recording reports back to the panel's thread, and keeping the panel's windows out of
+//! the video.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use blankr_core::theme::{ACCENT, IDLE_TAB, Rgba, SECONDARY_TEXT, SELECTED_TAB, SEPARATOR, TERTIARY_TEXT, TEXT, rgb};
-use blankr_recorder::session::{Notice, Phase};
-use blankr_recorder::{Display, Event, format_elapsed, text};
+use blankr_recorder::session::{Kind, Notice, Phase};
+use blankr_recorder::{Display, Event, audio, format_elapsed, text};
 use blankr_ui::win::windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use blankr_ui::win::windows::Win32::System::Threading::GetCurrentThreadId;
 use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::{
@@ -17,15 +19,22 @@ use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::{
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP,
 };
 use blankr_ui::win::windows::core::BOOL;
-use blankr_ui::win::{Button, ButtonState, Canvas, Font, after, icon_font, ink, themed};
+use blankr_ui::win::{
+    Button, ButtonState, Canvas, Font, Surface, after, icon_font, ink, invalidate, set_window_text, themed, window_fill,
+};
 
 use super::app::App;
 use super::page::{Column, Dropdown, ScrollPage, Style, backdrop, plain, set_text};
+use super::system;
 
 pub const RED: Rgba = rgb(0xE5484D);
 pub const ORANGE: Rgba = rgb(0xE8871E);
 const MARGIN: f64 = 12.0;
 const PADDING: f64 = 14.0;
+/// The level display's bars, the space from one to the next, and its height.
+const BAR: f64 = 3.0;
+const STEP: f64 = 6.0;
+const LEVELS_HEIGHT: f64 = 34.0;
 
 // What recordings report
 
@@ -90,6 +99,10 @@ pub fn menu_opened(wparam: WPARAM, lparam: LPARAM) {
 
 /// What the page shows, copied so that nothing is borrowed while it is built.
 pub struct State {
+    /// What is being recorded, or what the Record button records.
+    pub kind: Kind,
+    /// How loud the sound has been lately, oldest first, from 0 to 1.
+    pub levels: Vec<f32>,
     pub phase: Phase,
     pub elapsed: Duration,
     /// The video's size, and whether only an area of the screen is in it.
@@ -108,20 +121,47 @@ pub struct RecorderView {
     pub page: ScrollPage,
     /// The running time, updated without rebuilding the page.
     time: Cell<isize>,
+    /// The level display of a recording of sound, likewise.
+    meter: RefCell<Option<Meter>>,
+}
+
+/// The level display: a window that draws what it was last given.
+struct Meter {
+    window: HWND,
+    heard: Rc<RefCell<Heard>>,
+}
+
+#[derive(Default)]
+struct Heard {
+    levels: Vec<f32>,
+    paused: bool,
 }
 
 impl RecorderView {
     pub fn new(parent: HWND) -> RecorderView {
-        RecorderView { page: ScrollPage::new(parent), time: Cell::new(0) }
+        RecorderView { page: ScrollPage::new(parent), time: Cell::new(0), meter: RefCell::default() }
     }
 
     pub fn rebuild(&self, state: &State, scale: f64) {
         self.time.set(0);
+        self.meter.take();
         self.page.build(scale, |c| match state.phase {
             Phase::Ready => ready(c, state),
             Phase::Saving => saving(c),
-            _ => self.time.set(recording(c, state).0 as isize),
+            _ => {
+                let (time, meter) = recording(c, state);
+                self.time.set(time.0 as isize);
+                *self.meter.borrow_mut() = meter;
+            }
         });
+    }
+
+    /// Moves the level display on.
+    pub fn meter(&self, levels: Vec<f32>) {
+        if let Some(meter) = self.meter.borrow().as_ref() {
+            meter.heard.borrow_mut().levels = levels;
+            invalidate(meter.window);
+        }
     }
 
     /// Shows the time recorded so far.
@@ -158,19 +198,28 @@ fn inset(area: RECT, by: i32) -> RECT {
 
 fn ready(c: &mut Column, state: &State) {
     let wash = plain();
-    modes(c, state.area_mode);
-    c.y = 62.0;
-    if state.displays.len() > 1 {
+    let sound = state.kind == Kind::Audio;
+    let kinds = Choice { titles: [text::SCREEN_RECORDING, text::AUDIO_RECORDING], width: 140.0, height: 28.0 };
+    segments(c, 14.0, kinds, sound, |app, audio| {
+        app.set_capture_kind(if audio { Kind::Audio } else { Kind::Screen });
+    });
+    if !sound {
+        let areas = Choice { titles: [text::WHOLE_SCREEN, text::AREA], width: 112.0, height: 22.0 };
+        segments(c, 52.0, areas, state.area_mode, App::set_capture_area_mode);
+    }
+    // The record button stays put when the kind changes.
+    c.y = 108.0;
+    if !sound && state.displays.len() > 1 {
+        c.y = 88.0;
         c.text_at(text::DISPLAY, 40.0, c.y + 4.0, 60.0, Style::new(12.0, themed(SECONDARY_TEXT), wash));
         let choices = state.displays.iter().map(Display::label).collect();
         let menu = Dropdown { name: text::DISPLAY, choices, selected: state.chosen, wash: plain };
         let width = c.width() - 104.0 - 40.0;
         c.dropdown(menu, 104.0, width, |index| later(move |app| app.set_capture_display(index)));
-        c.y += 36.0;
+        c.y += 42.0;
     }
 
-    c.y += 28.0;
-    let title = if state.area_mode { text::SELECT_AREA } else { text::RECORD };
+    let title = if state.area_mode && !sound { text::SELECT_AREA } else { text::RECORD };
     let scale = c.scale;
     let record = Button::new(c.view.hwnd, title, move |canvas, state| {
         backdrop(canvas, plain());
@@ -191,23 +240,33 @@ fn ready(c: &mut Column, state: &State) {
     c.y += 86.0;
     line(c, title, c.y, Style::new(14.0, themed(TEXT), wash).semibold());
     c.y += 30.0;
-    let (_, height) = line(c, text::ABOUT, c.y, Style::new(11.0, themed(SECONDARY_TEXT), wash));
-    c.y += height + 26.0;
+    let about = if sound { text::ABOUT_AUDIO } else { text::ABOUT };
+    let (_, height) = line(c, about, c.y, Style::new(11.0, themed(SECONDARY_TEXT), wash));
+    c.y += height + 20.0;
 
     if let Some(notice) = &state.notice {
         card(c, notice);
     }
 }
 
-/// The two choices of what to record, side by side.
-fn modes(c: &mut Column, area_mode: bool) {
-    const SEGMENT: f64 = 128.0;
-    let left = (c.width() / 2.0 - SEGMENT).round();
-    let (top, scale) = (18.0, c.scale);
-    c.y = top + 30.0;
-    c.card(left - 2.0, top, 2.0 * SEGMENT + 4.0);
-    for (index, title) in [text::WHOLE_SCREEN, text::AREA].into_iter().enumerate() {
-        let selected = (index == 1) == area_mode;
+/// Two choices and the size of each.
+struct Choice {
+    titles: [&'static str; 2],
+    width: f64,
+    height: f64,
+}
+
+/// Two choices side by side, of which the second or the first is selected.
+fn segments(c: &mut Column, top: f64, choice: Choice, second: bool, choose: fn(&App, bool)) {
+    let Choice { titles, width, height } = choice;
+    let left = (c.width() / 2.0 - width).round();
+    let scale = c.scale;
+    // Smaller controls have smaller type.
+    let size = if height < 26.0 { 11.0 } else { 12.0 };
+    c.y = top + height + 4.0;
+    c.card(left - 2.0, top, 2.0 * width + 4.0);
+    for (index, title) in titles.into_iter().enumerate() {
+        let selected = (index == 1) == second;
         let name = if selected { format!("{title}, selected") } else { title.to_owned() };
         let button = Button::new(c.view.hwnd, &name, move |canvas, state| {
             backdrop(canvas, themed(IDLE_TAB));
@@ -218,17 +277,17 @@ fn modes(c: &mut Column, area_mode: bool) {
             } else if state.hover {
                 canvas.round(canvas.bounds(), radius, Rgba { a: 0.06, ..themed(TEXT) });
             }
-            let font = if selected { Font::semibold(12.0 * scale) } else { Font::ui(12.0 * scale) };
+            let font = if selected { Font::semibold(size * scale) } else { Font::ui(size * scale) };
             let color = themed(if selected { TEXT } else { SECONDARY_TEXT });
             canvas.text(title, canvas.bounds(), &font, ink(color), blankr_ui::win::Align::Center);
             ring(canvas, state, radius, scale);
         })
-        .on_click(move || later(move |app| app.set_capture_area_mode(index == 1)));
-        c.place(button.hwnd, left + SEGMENT * index as f64, top + 2.0, SEGMENT, 26.0);
+        .on_click(move || later(move |app| choose(app, index == 1)));
+        c.place(button.hwnd, left + width * index as f64, top + 2.0, width, height);
     }
 }
 
-/// How the last recording ended, and where its video is.
+/// How the last recording ended, and where its file is.
 fn card(c: &mut Column, notice: &Notice) {
     let wash = themed(IDLE_TAB);
     let width = c.width() - 2.0 * MARGIN;
@@ -239,25 +298,34 @@ fn card(c: &mut Column, notice: &Notice) {
         Notice::Saved(_) => (text::SAVED, themed(TEXT)),
         Notice::Recovered(_) => (text::RECOVERED, themed(TEXT)),
         Notice::Failed(_) => (text::FAILED, ORANGE),
-        // Only macOS asks for permission.
+        Notice::NotStarted(_) => (text::NOT_STARTED, ORANGE),
+        // Only macOS asks to record the screen.
         Notice::Permission => (text::PERMISSION_TITLE, ORANGE),
+        Notice::MicrophonePermission => (text::MICROPHONE_TITLE, ORANGE),
     };
     let (_, height) = c.text_at(title, left, c.y, inner, Style::new(12.0, color, wash).semibold());
     c.y += height + 4.0;
     let quiet = Style::new(11.0, themed(SECONDARY_TEXT), wash);
     match notice {
-        Notice::Saved(video) | Notice::Recovered(video) => {
-            let name = video.file_name().unwrap_or_default().to_string_lossy();
+        Notice::Saved(saved) | Notice::Recovered(saved) => {
+            let name = saved.file_name().unwrap_or_default().to_string_lossy();
             let (_, height) = c.text_at(&name, left, c.y, inner, quiet);
             c.y += height + 8.0;
             c.button(text::SHOW_WINDOWS, left, move || themed(IDLE_TAB), || later(App::reveal_capture));
             c.y += 28.0;
         }
-        Notice::Failed(message) => {
+        Notice::Failed(message) | Notice::NotStarted(message) => {
             let (_, height) = c.text_at(message, left, c.y, inner, quiet);
             c.y += height + 6.0;
         }
         Notice::Permission => {}
+        Notice::MicrophonePermission => {
+            let (_, height) = c.text_at(text::MICROPHONE_HELP_WINDOWS, left, c.y, inner, quiet);
+            c.y += height + 8.0;
+            let wash = move || themed(IDLE_TAB);
+            c.button(text::ALLOW, left, wash, || later(|_| system::open_microphone_settings()));
+            c.y += 28.0;
+        }
     }
     c.y += 8.0;
     c.card(MARGIN, top, width);
@@ -287,8 +355,39 @@ fn control(c: &mut Column, glyph: &'static str, title: &str, middle: f64, tint: 
     button
 }
 
-/// Returns the label showing the time.
-fn recording(c: &mut Column, state: &State) -> HWND {
+/// How loud the microphone has been, newest on the right.
+fn levels(parent: HWND, heard: Rc<RefCell<Heard>>, scale: f64) -> Surface {
+    let seen = heard.clone();
+    let window = Surface::new(
+        parent,
+        move |canvas| {
+            canvas.fill(canvas.bounds(), window_fill());
+            let heard = seen.borrow();
+            let color = if heard.paused { themed(TERTIARY_TEXT) } else { RED };
+            let silent = audio::BARS.saturating_sub(heard.levels.len());
+            let height = f64::from(canvas.height);
+            for bar in 0..audio::BARS {
+                let level = bar.checked_sub(silent).and_then(|i| heard.levels.get(i)).copied().unwrap_or(0.0);
+                let tall = BAR * scale + f64::from(level) * (height - BAR * scale);
+                let (left, top) = (bar as f64 * STEP * scale, (height - tall) / 2.0);
+                let area = RECT {
+                    left: left.round() as i32,
+                    top: top.round() as i32,
+                    right: (left + BAR * scale).round() as i32,
+                    bottom: (top + tall).round() as i32,
+                };
+                canvas.round(area, BAR * scale / 2.0, color);
+            }
+        },
+        |_, _, _, _| None,
+    );
+    // Its name for screen readers.
+    set_window_text(window.hwnd, text::LEVEL);
+    window
+}
+
+/// Returns the label showing the time, and the level display if sound is recorded.
+fn recording(c: &mut Column, state: &State) -> (HWND, Option<Meter>) {
     let wash = plain();
     let paused = state.phase == Phase::Paused;
     let (words, color) = match state.phase {
@@ -299,10 +398,21 @@ fn recording(c: &mut Column, state: &State) -> HWND {
     line(c, &words, 58.0, Style::new(14.0, color, wash).semibold());
     let style = Style::new(52.0, themed(TEXT), wash).semibold();
     let (time, _) = line(c, &format_elapsed(state.elapsed), 84.0, style);
-    let ((width, height), area) = state.picture;
-    let what = if area { text::AREA } else { text::WHOLE_SCREEN };
-    let size = format!("{what} \u{b7} {width} \u{d7} {height}");
-    line(c, &size, 166.0, Style::new(12.0, themed(SECONDARY_TEXT), wash));
+    let sound = state.kind == Kind::Audio;
+    let meter = if sound {
+        let heard = Rc::new(RefCell::new(Heard { levels: state.levels.clone(), paused }));
+        let window = levels(c.view.hwnd, heard.clone(), c.scale).hwnd;
+        let width = (audio::BARS - 1) as f64 * STEP + BAR;
+        let left = ((c.width() - width) / 2.0).round();
+        c.place(window, left, 162.0, width, LEVELS_HEIGHT);
+        Some(Meter { window, heard })
+    } else {
+        let ((width, height), area) = state.picture;
+        let what = if area { text::AREA } else { text::WHOLE_SCREEN };
+        let size = format!("{what} \u{b7} {width} \u{d7} {height}");
+        line(c, &size, 166.0, Style::new(12.0, themed(SECONDARY_TEXT), wash));
+        None
+    };
 
     let middle = c.width() / 2.0;
     let (glyph, title) = if paused { ("\u{E768}", text::RESUME) } else { ("\u{E769}", text::PAUSE) };
@@ -312,11 +422,15 @@ fn recording(c: &mut Column, state: &State) -> HWND {
     }
     control(c, "\u{E71A}", text::STOP, middle + 52.0, RED, App::stop_capture);
     c.y = 330.0;
-    if state.panel_left_out {
-        let (_, height) = line(c, text::NOT_RECORDED, c.y, Style::new(11.0, themed(TERTIARY_TEXT), wash));
+    let note = match sound {
+        true => Some(text::CARRIES_ON),
+        false => state.panel_left_out.then_some(text::NOT_RECORDED),
+    };
+    if let Some(note) = note {
+        let (_, height) = line(c, note, c.y, Style::new(11.0, themed(TERTIARY_TEXT), wash));
         c.y += height + 8.0;
     }
-    time
+    (time, meter)
 }
 
 fn saving(c: &mut Column) {

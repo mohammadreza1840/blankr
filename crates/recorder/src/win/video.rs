@@ -23,10 +23,10 @@ const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 /// A file being written. Writers don't let go of a file they opened themselves when
 /// they are released, so the program opens each one and closes it. Whatever writes
 /// to it must be dropped first.
-pub(super) struct Output(IMFByteStream);
+pub(crate) struct Output(IMFByteStream);
 
 impl Output {
-    pub(super) fn create(path: &Path) -> Result<Output> {
+    pub(crate) fn create(path: &Path) -> Result<Output> {
         let path = HSTRING::from(path.as_os_str());
         // SAFETY: creates a local file.
         let file =
@@ -35,7 +35,7 @@ impl Output {
     }
 
     /// A writer into this file; `attributes` say what kind of file to make.
-    pub(super) fn writer(&self, attributes: &IMFAttributes) -> Result<IMFSinkWriter> {
+    pub(crate) fn writer(&self, attributes: &IMFAttributes) -> Result<IMFSinkWriter> {
         // SAFETY: the stream stays open until this is dropped.
         unsafe { MFCreateSinkWriterFromURL(PCWSTR::null(), &self.0, attributes) }
     }

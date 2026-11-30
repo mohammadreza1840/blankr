@@ -7,7 +7,8 @@ use blankr_core::VERSION;
 use blankr_core::theme::Appearance;
 use blankr_core::theme::{Look, glass};
 use blankr_core::tools::{Id, Note, Tool};
-use blankr_recorder::session::{Folders, Notice, Phase, Session};
+use blankr_recorder::audio::{self, Access};
+use blankr_recorder::session::{Folders, Kind, Notice, Phase, Session};
 use blankr_recorder::{Area, Display, Event, format_elapsed};
 use blankr_store::privacy::{self, TextRules};
 use blankr_store::{Clipboard, Hotkey, Notes, Settings, Tab, now};
@@ -52,6 +53,10 @@ const SHOW_NOTES_HOTKEY: u32 = 2;
 const CAPTURE_TICK: f64 = 0.5;
 /// The settings key under which the recorder remembers "entire screen" or "area".
 const CAPTURE_AREA: &str = "recorder.area";
+/// The setting that remembers whether sound is recorded rather than the screen.
+const CAPTURE_AUDIO: &str = "recorder.audio";
+/// How often the level display moves: once for each of its bars.
+const METER_TICK: f64 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -140,13 +145,17 @@ pub struct App {
     tools: Vec<Box<dyn Tool>>,
     /// Why a utility could not be switched on, until it is tried again.
     tool_notes: RefCell<Vec<(Id, Note)>>,
-    /// The screen recording under way, and how the last one ended.
+    /// The recording under way, and how the last one ended.
     capture: RefCell<Session>,
     /// The screen chosen to record, if not the main one.
     capture_screen: Cell<Option<u64>>,
     /// The overlay in which an area is being chosen.
     picker: RefCell<Option<Picker>>,
     capture_timer: RefCell<Option<Retained<NSTimer>>>,
+    /// Moves the level display, only while it can be seen.
+    meter_timer: RefCell<Option<Retained<NSTimer>>>,
+    /// The system's request for the microphone is on screen.
+    asking_microphone: Cell<bool>,
 }
 
 /// What the command line asked to show: `--show <tab or "">`.
@@ -258,6 +267,8 @@ impl App {
             capture_screen: Cell::new(None),
             picker: RefCell::new(None),
             capture_timer: RefCell::new(None),
+            meter_timer: RefCell::new(None),
+            asking_microphone: Cell::new(false),
         })
     }
 
@@ -692,10 +703,28 @@ impl App {
         }
     }
 
-    // Screen Recorder
+    // Recorder
 
     pub fn capture(&self) -> Ref<'_, Session> {
         self.capture.borrow()
+    }
+
+    /// What the Record button records.
+    pub fn capture_kind(&self) -> Kind {
+        if self.settings.borrow().tool_choices.get(CAPTURE_AUDIO) == Some(&1) { Kind::Audio } else { Kind::Screen }
+    }
+
+    pub fn set_capture_kind(&self, kind: Kind) {
+        self.change_settings(|s| {
+            s.tool_choices.insert(CAPTURE_AUDIO.to_owned(), u32::from(kind == Kind::Audio));
+        });
+        let mut capture = self.capture.borrow_mut();
+        // Why the other kind couldn't start no longer matters.
+        if capture.notice().is_some_and(Notice::about_starting) {
+            capture.set_notice(None);
+        }
+        drop(capture);
+        self.refresh_recorder();
     }
 
     pub fn capture_area_mode(&self) -> bool {
@@ -725,6 +754,9 @@ impl App {
         if self.capture.borrow().busy() || self.picker.borrow().is_some() {
             return;
         }
+        if self.capture_kind() == Kind::Audio {
+            return self.record_audio();
+        }
         if !blankr_recorder::allowed() {
             blankr_recorder::ask_permission();
             self.capture.borrow_mut().set_notice(Some(Notice::Permission));
@@ -737,6 +769,39 @@ impl App {
         } else {
             self.begin_capture(&display, None);
         }
+    }
+
+    fn record_audio(&self) {
+        match audio::access() {
+            Access::Allowed => self.begin_audio(),
+            // The system's own request, one at a time.
+            Access::Ask => {
+                if !self.asking_microphone.replace(true) {
+                    audio::ask(|granted| {
+                        super::with(|app| app.microphone_answered(granted));
+                    });
+                }
+            }
+            Access::Denied => self.microphone_answered(false),
+        }
+    }
+
+    fn microphone_answered(&self, granted: bool) {
+        self.asking_microphone.set(false);
+        if granted {
+            self.begin_audio();
+        } else {
+            self.capture.borrow_mut().set_notice(Some(Notice::MicrophonePermission));
+            self.refresh_recorder();
+        }
+    }
+
+    /// Records sound. The panel stays where it is.
+    fn begin_audio(&self) {
+        self.capture.borrow_mut().start_audio(product().name, &capture_folders(), |event| {
+            super::with(|app| app.capture_event(event));
+        });
+        self.capture_changed();
     }
 
     fn choose_area(&self, display: Display) {
@@ -784,21 +849,28 @@ impl App {
         self.capture_changed();
     }
 
+    /// Stops a recording of the screen; sound carries on behind a locked screen.
+    pub fn stop_screen_capture(&self) {
+        if self.capture.borrow().kind() == Kind::Screen {
+            self.stop_capture();
+        }
+    }
+
     pub fn capture_event(&self, event: Event) {
         let ended = matches!(event, Event::Saved(_) | Event::Failed(_));
         #[cfg(feature = "test-hooks")]
         eprintln!("recorder: {event:?}");
         self.capture.borrow_mut().handle(event);
         self.capture_changed();
-        // Say where the video went, also when the recording ended by itself.
+        // Say where the file went, also when the recording ended by itself.
         if ended {
             self.show(Page::Recorder);
         }
     }
 
     pub fn reveal_capture(&self) {
-        if let Some(Notice::Saved(video) | Notice::Recovered(video)) = self.capture.borrow().notice() {
-            recorder::reveal(video);
+        if let Some(Notice::Saved(saved) | Notice::Recovered(saved)) = self.capture.borrow().notice() {
+            recorder::reveal(saved);
         }
     }
 
@@ -818,6 +890,31 @@ impl App {
         drop(timer_slot);
         self.update_status_icon();
         self.refresh_recorder();
+        self.update_meter();
+    }
+
+    /// Runs the level display while sound is being recorded and there is someone to see it.
+    fn update_meter(&self) {
+        let capture = self.capture.borrow();
+        let wanted = capture.kind() == Kind::Audio
+            && capture.phase() == Phase::Recording
+            && self.page.get() == Page::Recorder
+            && self.ui.get().is_some_and(|ui| ui.window.visible());
+        drop(capture);
+        let mut timer_slot = self.meter_timer.borrow_mut();
+        if wanted && timer_slot.is_none() {
+            let ticking = timer(METER_TICK, true, || {
+                super::with(|app| {
+                    if let Some(ui) = app.ui.get() {
+                        ui.recorder.meter(&app.capture.borrow());
+                    }
+                });
+            });
+            ticking.setTolerance(METER_TICK / 5.0);
+            *timer_slot = Some(ticking);
+        } else if !wanted && let Some(old) = timer_slot.take() {
+            old.invalidate();
+        }
     }
 
     fn capture_tick(&self) {
@@ -836,7 +933,8 @@ impl App {
     }
 
     /// Drives the recorder as the pointer would, since tests must not take it over:
-    /// "record", "pause", "stop", "mode:area", "drag:x1,y1,x2,y2", "confirm" or "show".
+    /// "record", "pause", "stop", "kind:audio", "mode:area", "drag:x1,y1,x2,y2",
+    /// "confirm" or "show".
     #[cfg(feature = "test-hooks")]
     fn test_capture(&self, command: &str) {
         match command.split_once(':').unwrap_or((command, "")) {
@@ -844,6 +942,7 @@ impl App {
             ("pause", _) => self.pause_capture(),
             ("stop", _) => self.stop_capture(),
             ("show", _) => self.show(Page::Recorder),
+            ("kind", which) => self.set_capture_kind(if which == "audio" { Kind::Audio } else { Kind::Screen }),
             ("mode", which) => self.set_capture_area_mode(which == "area"),
             ("drag", corners) => {
                 let c: Vec<f64> = corners.split(',').filter_map(|n| n.parse().ok()).collect();
@@ -859,8 +958,9 @@ impl App {
             _ => eprintln!("unknown recorder command {command}"),
         }
         let capture = self.capture.borrow();
+        let loudest = capture.levels().into_iter().fold(0.0_f32, f32::max);
         eprintln!(
-            "recorder {command}: {:?}, {}, notice {:?}",
+            "recorder {command}: {:?}, {}, notice {:?}, loudest {loudest:.2}",
             capture.phase(),
             format_elapsed(capture.elapsed()),
             capture.notice()
@@ -1002,7 +1102,12 @@ impl App {
             return false;
         }
         let paused = phase == Phase::Paused;
-        let name = if paused { "pause.circle.fill" } else { "record.circle.fill" };
+        let sound = capture.kind() == Kind::Audio;
+        let name = match (paused, sound) {
+            (true, _) => "pause.circle.fill",
+            (false, true) => "mic.circle.fill",
+            (false, false) => "record.circle.fill",
+        };
         // SAFETY: AppKit's weight constant.
         let weight = unsafe { NSFontWeightMedium };
         let time = format_elapsed(capture.elapsed());
@@ -1017,7 +1122,11 @@ impl App {
         button.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(12.0, weight)));
         button.setTitle(&ns(&format!(" {time}")));
         button.setAppearsDisabled(false);
-        let state = if paused { "recording paused" } else { "recording the screen" };
+        let state = match (paused, sound) {
+            (true, _) => "recording paused",
+            (false, true) => "recording audio",
+            (false, false) => "recording the screen",
+        };
         button.setToolTip(Some(&ns(&format!("{} \u{2014} {state}", product().name))));
         button.setAccessibilityLabel(Some(&ns(&format!("{}, {state}, {time}", product().name))));
         true
@@ -1135,6 +1244,7 @@ impl App {
             super::with(|app| app.clicked_elsewhere(at));
         });
         self.load_page(page, !was_visible);
+        self.update_meter();
     }
 
     /// A click in another program. Only one on another menu bar item closes the panel.
@@ -1208,6 +1318,7 @@ impl App {
         ui.system.stop();
         ui.notes.flush(&self.notes);
         ui.window.hide();
+        self.update_meter();
         // A day's backup, taken while nobody is typing.
         let _ = self.notes.back_up_if_due();
         // The list is reloaded next time; no need to keep copies of it in memory.

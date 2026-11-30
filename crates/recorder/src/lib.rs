@@ -1,4 +1,6 @@
-//! The panel's Screen Recorder: one MP4 on the Desktop, with nothing to set up.
+//! The panel's Recorder: the screen to an MP4, or the microphone to an M4A, saved on the
+//! Desktop, with nothing to set up. Sound is [`audio`]'s work; the rest of this
+//! description is about the screen.
 //!
 //! This file holds what both systems share: what can be recorded, how large the picture
 //! is, where files go, timing, and the words on screen. `mac` and `win` do the capturing
@@ -24,6 +26,7 @@
 //! app's own folder, in a form that stays readable if the program dies, and becomes an
 //! ordinary MP4 on the Desktop when it ends. Nothing is held while nothing records.
 
+pub mod audio;
 pub mod session;
 pub mod text;
 
@@ -43,6 +46,8 @@ use std::time::{Duration, Instant};
 
 /// Frames a second: smooth for screens, and kind to the battery.
 pub const FRAME_RATE: u32 = 30;
+/// The extension of a finished screen recording.
+pub const VIDEO: &str = "mp4";
 /// "1440p": the shorter side of the video is at most this.
 pub const SHORT_SIDE: u32 = 1440;
 /// The widest picture hardware H.264 encoders take; only very wide screens reach it.
@@ -106,12 +111,12 @@ pub struct Request {
 /// What a recording reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// The first picture has been taken.
+    /// The first picture, or the first sound, has arrived.
     Started,
-    /// The video is on the Desktop. Also how a recording ends that the system stopped,
-    /// as when its screen is unplugged.
+    /// The file is on the Desktop. Also how a recording ends that the system stopped,
+    /// as when its screen or microphone is unplugged.
     Saved(PathBuf),
-    /// It ended and no video could be made; what there is stays for [`recover`].
+    /// It ended and no file could be made; what there is stays for [`recover_either`].
     Failed(String),
     /// A recording that an earlier run didn't finish is now on the Desktop.
     Recovered(PathBuf),
@@ -145,19 +150,32 @@ pub struct LocalTime {
 
 /// "blankr. recording 2026-11-30 at 09.05.07", without the extension.
 pub fn file_stem(product: &str, t: LocalTime) -> String {
+    named(product, "recording", t)
+}
+
+/// "blankr. audio 2026-11-30 at 09.05.07", without the extension.
+pub fn audio_stem(product: &str, t: LocalTime) -> String {
+    named(product, "audio", t)
+}
+
+fn named(product: &str, what: &str, t: LocalTime) -> String {
     format!(
-        "{product} recording {:04}-{:02}-{:02} at {:02}.{:02}.{:02}",
+        "{product} {what} {:04}-{:02}-{:02} at {:02}.{:02}.{:02}",
         t.year, t.month, t.day, t.hour, t.minute, t.second
     )
 }
 
-/// `folder/stem.mp4`, or with " 2", " 3"… if that name is taken. Nothing is overwritten.
-pub fn free_path(folder: &Path, stem: &str) -> PathBuf {
-    let first = folder.join(format!("{stem}.mp4"));
+/// `folder/stem.extension`, or with " 2", " 3"… if that name is taken. Nothing is
+/// overwritten.
+pub fn free_path(folder: &Path, stem: &str, extension: &str) -> PathBuf {
+    let first = folder.join(format!("{stem}.{extension}"));
     if !first.exists() {
         return first;
     }
-    (2..).map(|n| folder.join(format!("{stem} {n}.mp4"))).find(|path| !path.exists()).expect("a free name exists")
+    (2..)
+        .map(|n| folder.join(format!("{stem} {n}.{extension}")))
+        .find(|path| !path.exists())
+        .expect("a free name exists")
 }
 
 /// The folder for recordings that are still being written.
@@ -170,19 +188,20 @@ pub fn unfinished_path(work_folder: &Path, stem: &str, extension: &str) -> PathB
     work_folder.join(format!("{stem}.{extension}"))
 }
 
-/// What a video is called while it is being put together beside the unfinished file.
-const PART: &str = "part.mp4";
+/// How a file's name ends while it is being put together beside the unfinished one.
+const PARTS: [&str; 2] = [".part.mp4", ".part.m4a"];
 
-/// Turns an unfinished recording into the video at `finished`: `write` makes it beside
-/// the unfinished file and it is then moved into place, so the Desktop never holds half
-/// a video. The unfinished file is removed once the video is safe. Returns where the
-/// video went, which is another name if `finished` has been taken meanwhile.
+/// Turns an unfinished recording into the file at `finished`: `write` makes it beside
+/// the unfinished one and it is then moved into place, so the Desktop never holds half
+/// a file. The unfinished file is removed once the new one is safe. Returns where it
+/// went, which is another name if `finished` has been taken meanwhile.
 pub(crate) fn deliver(
     unfinished: &Path,
     finished: &Path,
     write: impl FnOnce(&Path, &Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    let part = unfinished.with_extension(PART);
+    let extension = finished.extension().unwrap_or_default().to_string_lossy();
+    let part = unfinished.with_extension(format!("part.{extension}"));
     let _ = std::fs::remove_file(&part);
     if let Err(error) = write(unfinished, &part) {
         let _ = std::fs::remove_file(&part);
@@ -200,18 +219,19 @@ pub(crate) fn kept(why: String) -> String {
     format!("{why}\n{}", text::KEPT)
 }
 
-/// Puts a copy of `video` at `wanted`, or at the next free name. Neither way of doing
+/// Puts a copy of `made` at `wanted`, or at the next free name. Neither way of doing
 /// it can replace a file that is already there.
-fn place(video: &Path, wanted: &Path) -> Result<PathBuf, String> {
-    let folder = wanted.parent().ok_or("There is nowhere to save the video.")?;
+fn place(made: &Path, wanted: &Path) -> Result<PathBuf, String> {
+    let folder = wanted.parent().ok_or("There is nowhere to save the recording.")?;
     let stem = wanted.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = wanted.extension().unwrap_or_default().to_string_lossy();
     loop {
-        let path = free_path(folder, &stem);
+        let path = free_path(folder, &stem, &extension);
         // A second name for the same data, where the disk allows it, else a copy.
-        match std::fs::hard_link(video, &path).or_else(|_| copy_new(video, &path)) {
+        match std::fs::hard_link(made, &path).or_else(|_| copy_new(made, &path)) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(format!("The video couldn\u{2019}t be saved: {error}")),
+            Err(error) => return Err(format!("The recording couldn\u{2019}t be saved: {error}")),
         }
     }
 }
@@ -231,9 +251,9 @@ fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
 pub fn leftovers(work_folder: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(work_folder) else { return Vec::new() };
     let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
-    // A half-made video is made again from its recording.
+    // A half-made file is made again from its recording.
     found.retain(|path| {
-        let part = path.to_string_lossy().ends_with(PART);
+        let part = PARTS.iter().any(|end| path.to_string_lossy().ends_with(end));
         if part {
             let _ = std::fs::remove_file(path);
         }
@@ -244,7 +264,7 @@ pub fn leftovers(work_folder: &Path) -> Vec<PathBuf> {
 }
 
 /// Saves each of `unfinished`, as [`leftovers`] found them, to `desktop`. A file that
-/// can't be read is left where it is; an empty one is removed. Returns the videos saved.
+/// can't be read is left where it is; an empty one is removed. Returns the files saved.
 pub fn recover_files(
     unfinished: Vec<PathBuf>,
     desktop: &Path,
@@ -253,18 +273,30 @@ pub fn recover_files(
     unfinished
         .into_iter()
         .filter_map(|unfinished| {
-            if std::fs::metadata(&unfinished).is_ok_and(|m| m.len() == 0) {
+            // A recording of sound begins with a description of itself.
+            let (extension, nothing) =
+                if is_audio(&unfinished) { (audio::EXTENSION, audio::EMPTY) } else { (VIDEO, 0) };
+            if std::fs::metadata(&unfinished).is_ok_and(|m| m.len() <= nothing) {
                 let _ = std::fs::remove_file(&unfinished);
                 return None;
             }
             let stem = unfinished.file_stem()?.to_string_lossy().into_owned();
-            deliver(&unfinished, &free_path(desktop, &stem), &recover).ok()
+            deliver(&unfinished, &free_path(desktop, &stem, extension), &recover).ok()
         })
         .collect()
 }
 
+fn is_audio(unfinished: &Path) -> bool {
+    unfinished.extension().is_some_and(|e| e == audio::UNFINISHED)
+}
+
+/// Saves an unfinished recording of either kind, which its extension tells apart.
+pub fn recover_either(unfinished: &Path, to: &Path) -> Result<(), String> {
+    if is_audio(unfinished) { audio::convert(unfinished, to) } else { recover(unfinished, to) }
+}
+
 /// Saves what an earlier run left behind, without holding anything up. Call it once,
-/// before recording; `on_event` hears of each video, off the main thread.
+/// before recording; `on_event` hears of each file, off the main thread.
 pub fn recover_later(folders: &session::Folders, on_event: impl Fn(Event) + Send + 'static) {
     // Looked for now, so that a recording started meanwhile isn't taken for one.
     let unfinished = leftovers(&folders.work);
@@ -273,8 +305,8 @@ pub fn recover_later(folders: &session::Folders, on_event: impl Fn(Event) + Send
     }
     let desktop = folders.desktop.clone();
     std::thread::spawn(move || {
-        for video in recover_files(unfinished, &desktop, recover) {
-            on_event(Event::Recovered(video));
+        for saved in recover_files(unfinished, &desktop, recover_either) {
+            on_event(Event::Recovered(saved));
         }
     });
 }
@@ -361,10 +393,14 @@ mod tests {
         assert_eq!(stem, "blankr. recording 2026-11-03 at 09.05.07");
         let folder = std::env::current_exe().unwrap().with_file_name(format!("recorder-names-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let first = free_path(&folder, &stem);
+        let first = free_path(&folder, &stem, VIDEO);
         assert_eq!(first, folder.join(format!("{stem}.mp4")));
         std::fs::write(&first, b"x").unwrap();
-        assert_eq!(free_path(&folder, &stem), folder.join(format!("{stem} 2.mp4")));
+        assert_eq!(free_path(&folder, &stem, VIDEO), folder.join(format!("{stem} 2.mp4")));
+        // Sound is named apart from the screen, and counted apart.
+        let sound = audio_stem("blankr.", t);
+        assert_eq!(sound, "blankr. audio 2026-11-03 at 09.05.07");
+        assert_eq!(free_path(&folder, &stem, audio::EXTENSION), folder.join(format!("{stem}.m4a")));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -379,6 +415,9 @@ mod tests {
         std::fs::write(unfinished_path(&work, "broken", "mov"), b"??").unwrap();
         std::fs::write(unfinished_path(&work, "empty", "mov"), b"").unwrap();
         std::fs::write(work.join("good.part.mp4"), b"half").unwrap();
+        std::fs::write(work.join("sound.part.m4a"), b"half").unwrap();
+        // Sound that never arrived: a description with nothing after it.
+        std::fs::write(unfinished_path(&work, "silent", audio::UNFINISHED), [0; 44]).unwrap();
         let saved = recover_files(leftovers(&work), &desktop, |from, to| {
             if from.ends_with("broken.mov") {
                 return Err("unreadable".into());

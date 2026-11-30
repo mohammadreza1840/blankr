@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Records a build machine's screen and checks what comes out, the panel's absence from
-# the video included. It captures whatever is on the screen, so it refuses to run
-# anywhere but on a GitHub build machine.
+# Records a build machine's screen, and sound the test build makes up, and checks what
+# comes out, the panel's absence from the video included. It captures whatever is on the
+# screen, so it refuses to run anywhere but on a GitHub build machine.
 #
 #   scripts/test-macos-recorder.sh <output folder>
 set -euo pipefail
@@ -13,7 +13,53 @@ mkdir -p "${1:?usage: test-macos-recorder.sh <output folder>}"
 OUT="$(cd "$1" && pwd)"
 WORK="$(mktemp -d)"
 
-# The recorder by itself: whole screen, an area, and recovery after dying.
+BLANKR_TEST_HOOKS=1 BLANKR_BUNDLE_ID=com.blankr.test scripts/build-macos.sh >/dev/null
+xcrun swiftc -suppress-warnings -o "$WORK/tool" scripts/test-macos-recorder.swift
+post() { "$WORK/tool" post "com.blankr.test.testCapture" "$1"; }
+mkdir -p "$WORK/home/Desktop"
+PANEL=
+trap '[[ -z $PANEL ]] || kill $PANEL 2>/dev/null || true' EXIT
+start_panel() {
+  CFFIXED_USER_HOME="$WORK/home" BLANKR_TEST_PASTEBOARD=blankr-test-board \
+    "dist/blankr.app/Contents/Library/LoginItems/blankr. panel.app/Contents/MacOS/blankr-panel" --show recorder \
+    >>"$OUT/panel.txt" 2>&1 &
+  PANEL=$!
+  sleep 5
+}
+
+# Sound, through the panel: four seconds, three more paused, two more. Then one that is
+# cut off by the panel dying, which the next start saves.
+start_panel
+post kind:audio
+post record
+sleep 4
+screencapture -x "$OUT/mac-recording-sound.png"
+post pause
+sleep 3
+post pause
+sleep 2
+post stop
+sleep 4
+sounds=("$WORK/home/Desktop/"*" audio "*.m4a)
+[[ -f ${sounds[0]} ]] || { echo "FAILED: the panel saved no sound" >&2; exit 1; }
+seconds="$(afinfo "${sounds[0]}" | awk '/estimated duration/ { print $3 }')"
+echo "sound: ${seconds}s, $(stat -f %z "${sounds[0]}") bytes" | tee "$OUT/sound.txt"
+awk -v s="$seconds" 'BEGIN { exit !(s > 4.5 && s < 8) }' ||
+  { echo "FAILED: about six seconds expected, without the pause" >&2; exit 1; }
+post record
+sleep 5
+kill -9 $PANEL
+wait $PANEL 2>/dev/null || true
+start_panel
+sounds=("$WORK/home/Desktop/"*" audio "*.m4a)
+[[ ${#sounds[@]} == 2 ]] || { echo "FAILED: the cut off recording was not saved" >&2; exit 1; }
+echo "PASSED: sound is recorded, paused, saved and recovered" | tee -a "$OUT/sound.txt"
+post kind:screen
+kill $PANEL
+wait $PANEL 2>/dev/null || true
+PANEL=
+
+# The screen recorder by itself: whole screen, an area, and recovery after dying.
 cargo build --locked -p blankr-recorder --example record
 RECORD="${CARGO_TARGET_DIR:-target}/debug/examples/record"
 status=0
@@ -28,16 +74,7 @@ fi
 "$RECORD" "$WORK/die" recover | tee -a "$OUT/recorder.txt"
 
 # The panel: shown on screen during a recording, absent from the video.
-BLANKR_TEST_HOOKS=1 BLANKR_BUNDLE_ID=com.blankr.test scripts/build-macos.sh >/dev/null
-xcrun swiftc -suppress-warnings -o "$WORK/tool" scripts/test-macos-recorder.swift
-post() { "$WORK/tool" post "com.blankr.test.testCapture" "$1"; }
-mkdir -p "$WORK/home/Desktop"
-CFFIXED_USER_HOME="$WORK/home" BLANKR_TEST_PASTEBOARD=blankr-test-board \
-  "dist/blankr.app/Contents/Library/LoginItems/blankr. panel.app/Contents/MacOS/blankr-panel" --show recorder \
-  >"$OUT/panel.txt" 2>&1 &
-PANEL=$!
-trap 'kill $PANEL 2>/dev/null || true' EXIT
-sleep 5
+start_panel
 post record
 sleep 4
 screencapture -x "$OUT/mac-without-panel.png"

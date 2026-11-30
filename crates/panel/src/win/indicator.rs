@@ -1,6 +1,7 @@
 //! The small floating bar shown while recording: a red dot, the time, pause and stop.
 //! It can be dragged out of the way and never appears in the video; where Windows can't
-//! promise that, it isn't shown, and the tray icon alone says that recording is on.
+//! promise that, it isn't shown while the screen is recorded, and the tray icon alone
+//! says that recording is on.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -77,9 +78,9 @@ fn red() -> Rgba {
 }
 
 impl Indicator {
-    /// Shows the bar at the top of the screen being recorded, if it can be kept out of
-    /// the video.
-    pub fn open(display: &Display) -> Option<Indicator> {
+    /// Shows the bar at the top of `display`. While the screen is recorded, it must be
+    /// kept `out_of_video`, and where that can't be done it isn't shown.
+    pub fn open(display: &Display, out_of_video: bool) -> Option<Indicator> {
         let monitor = HMONITOR(display.id as usize as *mut _);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let (mut dpi, mut other) = (96, 96);
@@ -129,7 +130,7 @@ impl Indicator {
                 }),
             }),
         );
-        if !leave_out(window, true) {
+        if out_of_video && !leave_out(window, true) {
             destroy(window);
             return None;
         }
