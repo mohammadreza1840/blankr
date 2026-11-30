@@ -91,7 +91,13 @@ jobs:
       - name: Install NSIS if the machine lacks it
         shell: pwsh
         run: |
-          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis --no-progress -y }
+          # The package server sometimes times out; try a few times before giving up.
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          for ($try = 1; $try -le 4 -and -not (Test-Path $nsis); $try++) {
+            if ($try -gt 1) { Start-Sleep (30 * $try) }
+            choco install nsis --no-progress -y
+          }
+          if (-not (Test-Path $nsis)) { throw "NSIS could not be installed." }
       - name: Build the installer and portable zip
         run: pwsh scripts/build-windows.ps1
       - name: Install, update and uninstall
