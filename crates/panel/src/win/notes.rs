@@ -138,6 +138,7 @@ impl NotesView {
 
         let text_area = RichEdit::new(view.hwnd);
         text_area.use_plain_text();
+        text_area.set_checklist_clipboard(true);
         text_area.set_wrapping(true);
         text_area.set_spellcheck(true);
         subclass(

@@ -432,6 +432,37 @@ pub fn set_dark_mode(on: bool) {
     set_menu_theme(on);
 }
 
+/// Reads plain text without changing the clipboard.
+pub fn clipboard_text(owner: HWND) -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    // SAFETY: clipboard memory stays locked while read; every successful open is closed.
+    unsafe {
+        OpenClipboard(Some(owner)).ok()?;
+        let text = (|| {
+            let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+            let memory = HGLOBAL(handle.0);
+            let size = GlobalSize(memory) / 2;
+            if size == 0 {
+                return None;
+            }
+            let pointer = GlobalLock(memory).cast::<u16>();
+            if pointer.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(pointer, size);
+            let end = units.iter().position(|&unit| unit == 0).unwrap_or(size);
+            let text = String::from_utf16_lossy(&units[..end]);
+            let _ = GlobalUnlock(memory);
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        text
+    }
+}
+
 /// Replaces the clipboard with plain text.
 pub fn set_clipboard_text(owner: HWND, text: &str) -> bool {
     use windows::Win32::Foundation::{GlobalFree, HANDLE};

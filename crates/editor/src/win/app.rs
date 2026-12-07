@@ -600,7 +600,7 @@ impl App {
         // Code is copied as exact plain text, line breaks and all.
         let mut text = self.text.text_range(start, length);
         if !viewer {
-            text = flatten_line_breaks(&text);
+            text = flatten_line_breaks(&editing::checklist_to_markdown(&text));
         }
         set_clipboard_text(self.window, &text.replace('\n', "\r\n"));
         true
@@ -775,6 +775,7 @@ impl App {
             (tab.kind, tab.editable(), tab.wraps)
         };
         self.text.set_read_only(!editable);
+        self.text.set_checklist_clipboard(kind == DocumentKind::Note);
         self.text.set_spellcheck(!kind.is_viewer());
         self.text.set_wrapping(!kind.is_viewer() || wraps);
     }

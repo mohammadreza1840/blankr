@@ -14,7 +14,8 @@ use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityRadioButtonRole, NSAutoresizingMaskOptions, NSBezierPath, NSColor, NSControl,
     NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFontWeightMedium, NSFontWeightRegular,
-    NSFontWeightSemibold, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
+    NSFontWeightSemibold, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSScrollView, NSTextField,
+    NSTextFieldDelegate, NSTextInputClient, NSTextView, NSView,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSRange, NSRect, NSSize, NSString};
 
@@ -46,6 +47,30 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), mouseDown: event] };
         }
 
+        #[unsafe(method(copy:))]
+        fn copy_selection(&self, _sender: Option<&AnyObject>) {
+            self.copy_to_clipboard();
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut_selection(&self, sender: Option<&AnyObject>) {
+            if !self.isEditable() || !self.copy_to_clipboard() {
+                return;
+            }
+            // SAFETY: standard deletion records undo and calls didChangeText to save the note.
+            let _: () = unsafe { msg_send![super(self), delete: sender] };
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste_plain(&self, _sender: Option<&AnyObject>) {
+            self.insert_clipboard_text();
+        }
+
+        #[unsafe(method(pasteAsPlainText:))]
+        fn paste_as_plain_text(&self, _sender: Option<&AnyObject>) {
+            self.insert_clipboard_text();
+        }
+
         #[unsafe(method(didChangeText))]
         fn changed(&self) {
             // SAFETY: forwarding to NSTextView.
@@ -74,6 +99,34 @@ define_class!(
         }
     }
 );
+
+impl NoteText {
+    fn copy_to_clipboard(&self) -> bool {
+        let selection = self.selectedRange();
+        if selection.length == 0 {
+            return false;
+        }
+        let text = self.string().substringWithRange(selection).to_string();
+        let text = editing::checklist_to_markdown(&text);
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        // SAFETY: AppKit's pasteboard type constant.
+        pasteboard.setString_forType(&ns(&text), unsafe { NSPasteboardTypeString })
+    }
+
+    fn insert_clipboard_text(&self) {
+        if !self.isEditable() {
+            return;
+        }
+        // SAFETY: AppKit's pasteboard type constant; a string is valid text to insert.
+        unsafe {
+            if let Some(text) = NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) {
+                let text = ns(&editing::checklist_from_markdown(&text.to_string()));
+                self.insertText_replacementRange(&text, self.selectedRange());
+            }
+        }
+    }
+}
 
 struct ChipIvars {
     id: i64,

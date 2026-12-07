@@ -49,7 +49,60 @@ pub fn numbered_prefix(line: &str) -> Option<NumberedPrefix> {
 }
 
 pub fn is_checklist_line(line: &str) -> bool {
-    line.starts_with([UNCHECKED, CHECKED])
+    line.trim_start_matches([' ', '\t']).starts_with([UNCHECKED, CHECKED])
+}
+
+/// Obsidian task prefixes become the note editor's clickable checkboxes.
+pub fn checklist_from_markdown(text: &str) -> String {
+    map_checklist_lines(text, |line, out| {
+        let (checkbox, rest) = if let Some(rest) = line.strip_prefix("- [ ]") {
+            (UNCHECKED, rest)
+        } else if let Some(rest) = line.strip_prefix("- [x]").or_else(|| line.strip_prefix("- [X]")) {
+            (CHECKED, rest)
+        } else {
+            return false;
+        };
+        if !task_boundary(rest) {
+            return false;
+        }
+        out.push(checkbox);
+        out.push_str(rest);
+        true
+    })
+}
+
+/// Plain-text copies of note checkboxes use Markdown task prefixes.
+pub fn checklist_to_markdown(text: &str) -> String {
+    map_checklist_lines(text, |line, out| {
+        let mut chars = line.chars();
+        let prefix = match chars.next() {
+            Some(UNCHECKED) => "- [ ]",
+            Some(CHECKED) => "- [x]",
+            _ => return false,
+        };
+        if !task_boundary(chars.as_str()) {
+            return false;
+        }
+        out.push_str(prefix);
+        out.push_str(chars.as_str());
+        true
+    })
+}
+
+fn task_boundary(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with([' ', '\t', '\r', '\n', '\u{2028}', '\u{2029}'])
+}
+
+fn map_checklist_lines(text: &str, mut convert: impl FnMut(&str, &mut String) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive(['\r', '\n', '\u{2028}', '\u{2029}']) {
+        let bare = line.trim_start_matches([' ', '\t']);
+        out.push_str(&line[..line.len() - bare.len()]);
+        if !convert(bare, &mut out) {
+            out.push_str(bare);
+        }
+    }
+    out
 }
 
 fn trim_newlines(line: &str) -> &str {
@@ -74,7 +127,9 @@ pub fn note_newline(line: &str, line_start: usize, sel_start: usize, sel_len: us
         }
         return Some(Edit::new(sel_start, sel_len, format!("\n{}{}. ", p.indent, p.number + 1)));
     }
-    let mut chars = bare.chars();
+    let checklist = bare.trim_start_matches([' ', '\t']);
+    let indent = &bare[..bare.len() - checklist.len()];
+    let mut chars = checklist.chars();
     let first = chars.next()?;
     if first != UNCHECKED && first != CHECKED {
         return None;
@@ -82,7 +137,7 @@ pub fn note_newline(line: &str, line_start: usize, sel_start: usize, sel_len: us
     match chars.as_str() {
         // An empty item: remove the whole line and stop continuing.
         "" | " " => Some(Edit::new(line_start, crate::text::utf16_len(line), "")),
-        rest if rest.starts_with(' ') => Some(Edit::new(sel_start, sel_len, format!("\n{UNCHECKED} "))),
+        rest if rest.starts_with(' ') => Some(Edit::new(sel_start, sel_len, format!("\n{indent}{UNCHECKED} "))),
         _ => None,
     }
 }
@@ -126,6 +181,37 @@ pub fn toggled_box(c: char) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_and_exports_obsidian_tasks() {
+        let markdown = "- [ ] پنل رصد\n- [x] افزودن لیست منابع جدید و واکشی آن ها";
+        let native = "☐ پنل رصد\n☑ افزودن لیست منابع جدید و واکشی آن ها";
+        assert_eq!(checklist_from_markdown(markdown), native);
+        assert_eq!(checklist_to_markdown(native), markdown);
+        assert_eq!(checklist_from_markdown("- [X] Done 😀"), "☑ Done 😀");
+    }
+
+    #[test]
+    fn task_conversion_preserves_indentation_and_line_breaks() {
+        let markdown = "Title\r\n\t- [ ] one\r  - [x] two\n\n- [ ]\u{2028}- [x]\u{2029}End\n";
+        let native = "Title\r\n\t☐ one\r  ☑ two\n\n☐\u{2028}☑\u{2029}End\n";
+        assert_eq!(checklist_from_markdown(markdown), native);
+        assert_eq!(checklist_to_markdown(native), markdown);
+        assert!(is_checklist_line("\t☐ one"));
+        assert_eq!(note_newline("  ☑ done", 0, 8, 0).unwrap().insert, "\n  ☐ ");
+    }
+
+    #[test]
+    fn task_conversion_leaves_other_text_alone() {
+        for text in
+            ["", "plain 😀", "inline - [ ] task", "- [y] task", "- [] task", "- [x]word", "☐tight", "inline ☑ done"]
+        {
+            assert_eq!(checklist_from_markdown(text), text);
+            assert_eq!(checklist_to_markdown(text), text);
+        }
+        assert_eq!(checklist_from_markdown("- [ ]\titem\n- [x] done\n☐ already"), "☐\titem\n☑ done\n☐ already");
+        assert_eq!(checklist_to_markdown("☐ one\n☑ two\n- [ ] already"), "- [ ] one\n- [x] two\n- [ ] already");
+    }
 
     #[test]
     fn parses_numbered_prefixes() {

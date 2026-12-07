@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, OnceCell};
 
-use blankr_core::{DocumentKind, text::flatten_line_breaks};
+use blankr_core::{DocumentKind, editing, text::flatten_line_breaks};
 use blankr_ui::mac::{mtm, ns, rect, toggle_checkbox_at};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -64,21 +64,37 @@ define_class!(
             if selection.length == 0 {
                 return;
             }
-            let viewer = self.ivars().kind.get().is_viewer();
-            if !viewer && super::with(|app| app.copy_preserves_line_breaks()).unwrap_or(true) {
-                // SAFETY: forwarding to NSTextView.
+            let kind = self.ivars().kind.get();
+            let viewer = kind.is_viewer();
+            let text = self.string().substringWithRange(selection).to_string();
+            let copied = if kind == DocumentKind::Note { editing::checklist_to_markdown(&text) } else { text.clone() };
+            if !viewer && copied == text && super::with(|app| app.copy_preserves_line_breaks()).unwrap_or(true) {
+                // SAFETY: forwarding to NSTextView preserves ordinary rich text.
                 let _: () = unsafe { msg_send![super(self), copy: sender] };
                 return;
             }
-            // Code is copied as exact plain text, line breaks and all.
-            let mut text = self.string().substringWithRange(selection).to_string();
-            if !viewer {
-                text = flatten_line_breaks(&text);
+            self.copy_plain_text(copied);
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut_selection(&self, sender: Option<&AnyObject>) {
+            let selection = self.selectedRange();
+            if !self.isEditable() || selection.length == 0 {
+                return;
             }
-            let pasteboard = NSPasteboard::generalPasteboard();
-            pasteboard.clearContents();
-            // SAFETY: AppKit's pasteboard type constant.
-            pasteboard.setString_forType(&ns(&text), unsafe { NSPasteboardTypeString });
+            if self.ivars().kind.get() == DocumentKind::Note {
+                let text = self.string().substringWithRange(selection).to_string();
+                let copied = editing::checklist_to_markdown(&text);
+                if copied != text {
+                    if self.copy_plain_text(copied) {
+                        // SAFETY: standard deletion records undo and notifies the text view's delegate.
+                        let _: () = unsafe { msg_send![super(self), delete: sender] };
+                    }
+                    return;
+                }
+            }
+            // SAFETY: forwarding ordinary rich text and source cuts to NSTextView.
+            let _: () = unsafe { msg_send![super(self), cut: sender] };
         }
 
         #[unsafe(method(paste:))]
@@ -224,10 +240,30 @@ impl TextView {
         scroll.reflectScrolledClipView(&clip);
     }
 
+    fn copy_plain_text(&self, mut text: String) -> bool {
+        // Convert checklists before flattening; source always keeps its exact line breaks.
+        if !self.ivars().kind.get().is_viewer() && !super::with(|app| app.copy_preserves_line_breaks()).unwrap_or(true)
+        {
+            text = flatten_line_breaks(&text);
+        }
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        // SAFETY: AppKit's pasteboard type constant.
+        pasteboard.setString_forType(&ns(&text), unsafe { NSPasteboardTypeString })
+    }
+
     fn insert_clipboard_text(&self) {
+        if !self.isEditable() {
+            return;
+        }
         // SAFETY: AppKit's pasteboard type constant; a string is valid text to insert.
         unsafe {
             if let Some(text) = NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) {
+                let text = if self.ivars().kind.get() == DocumentKind::Note {
+                    ns(&editing::checklist_from_markdown(&text.to_string()))
+                } else {
+                    text
+                };
                 self.insertText_replacementRange(&text, self.selectedRange());
             }
         }

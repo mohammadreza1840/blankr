@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::sync::Once;
 
-use blankr_core::editing::{Edit, toggled_box};
+use blankr_core::editing::{Edit, checklist_from_markdown, checklist_to_markdown, toggled_box};
 use blankr_core::theme::Rgba;
 use windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT};
 use windows::Win32::Globalization::{
@@ -12,7 +12,7 @@ use windows::Win32::Globalization::{
 };
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::UI::Controls::RichEdit::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_INSERT, VK_OEM_PLUS};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DELETE, VK_INSERT, VK_OEM_PLUS};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCWSTR, PWSTR, w};
 
@@ -237,9 +237,18 @@ impl RichEdit {
                     edit.paste_plain();
                     return Some(LRESULT(0));
                 }
+                if matches!(message, WM_COPY | WM_CUT) && edit.copy_checklist(message == WM_CUT) {
+                    return Some(LRESULT(0));
+                }
                 if message == WM_KEYDOWN {
                     let held = modifiers();
                     let key = wparam.0 as u32;
+                    let copy = held.control && !held.alt && (key == u32::from(b'C') || key == u32::from(VK_INSERT.0));
+                    let cut = (held.control && !held.alt && key == u32::from(b'X'))
+                        || (held.shift && !held.control && key == u32::from(VK_DELETE.0));
+                    if (copy || cut) && edit.copy_checklist(cut) {
+                        return Some(LRESULT(0));
+                    }
                     let paste = (held.control && !held.alt && key == u32::from(b'V'))
                         || (held.shift && !held.control && key == u32::from(VK_INSERT.0));
                     if paste {
@@ -268,10 +277,82 @@ impl RichEdit {
         send(self.hwnd, EM_SETTEXTMODE, TM_PLAINTEXT, 0);
     }
 
-    pub fn paste_plain(&self) {
-        if !self.read_only() {
-            send(self.hwnd, EM_PASTESPECIAL, CF_UNICODETEXT, 0);
+    /// Notes exchange checklist prefixes with Markdown; source editors keep literal text.
+    pub fn set_checklist_clipboard(&self, enabled: bool) {
+        // SAFETY: the property is a boolean marker, never dereferenced.
+        unsafe {
+            if enabled {
+                let _ = SetPropW(
+                    self.hwnd,
+                    w!("Blankr.ChecklistClipboard"),
+                    Some(windows::Win32::Foundation::HANDLE(std::ptr::dangling_mut())),
+                );
+            } else {
+                let _ = RemovePropW(self.hwnd, w!("Blankr.ChecklistClipboard"));
+            }
         }
+    }
+
+    fn checklist_clipboard(&self) -> bool {
+        // SAFETY: a query of this control's boolean marker.
+        unsafe { !GetPropW(self.hwnd, w!("Blankr.ChecklistClipboard")).is_invalid() }
+    }
+
+    pub fn paste_plain(&self) {
+        if self.read_only() {
+            return;
+        }
+        if self.checklist_clipboard()
+            && let Some(text) = window::clipboard_text(self.hwnd)
+        {
+            self.insert_plain(&text);
+            return;
+        }
+        send(self.hwnd, EM_PASTESPECIAL, CF_UNICODETEXT, 0);
+    }
+
+    fn insert_plain(&self, text: &str) {
+        let text = if self.checklist_clipboard() { checklist_from_markdown(text) } else { text.to_owned() };
+        self.replace_selection(&text.replace("\r\n", "\n").replace('\r', "\n"));
+    }
+
+    // RichEdit can split a replacement at script/font boundaries; one paste or cut is one undo.
+    fn replace_selection(&self, text: &str) {
+        let collection = self.document().filter(|document| {
+            // SAFETY: grouping edits of this control's own document.
+            unsafe { document.BeginEditCollection().is_ok() }
+        });
+        self.insert(text);
+        if let Some(document) = collection {
+            // SAFETY: balances the successful BeginEditCollection above.
+            unsafe {
+                let _ = document.EndEditCollection();
+            }
+        }
+    }
+
+    fn markdown_selection(&self) -> Option<String> {
+        if !self.checklist_clipboard() {
+            return None;
+        }
+        let (start, len) = self.selection();
+        if len == 0 {
+            return None;
+        }
+        let text = self.text_range(start, len);
+        let markdown = checklist_to_markdown(&text);
+        (markdown != text).then_some(markdown)
+    }
+
+    fn copy_checklist(&self, cut: bool) -> bool {
+        if cut && self.read_only() {
+            return false;
+        }
+        let Some(markdown) = self.markdown_selection() else { return false };
+        if window::set_clipboard_text(self.hwnd, &markdown.replace('\n', "\r\n")) && cut {
+            self.replace_selection("");
+        }
+        true
     }
 
     // Text
@@ -880,6 +961,51 @@ mod tests {
                 CoUninitialize();
             }
         }
+    }
+
+    #[test]
+    fn task_paste_is_note_only_and_undoable() {
+        let fixture = TestEdit::new("before 😀 after");
+        let edit = fixture.0;
+        let markdown = "- [ ] پنل رصد\r\n- [x] افزودن منابع";
+        edit.set_selection(7, 2);
+        edit.insert_plain(markdown);
+        assert_eq!(edit.text(), "before - [ ] پنل رصد\n- [x] افزودن منابع after");
+        edit.undo();
+        assert_eq!(edit.text(), "before 😀 after");
+
+        edit.set_checklist_clipboard(true);
+        edit.set_selection(7, 2);
+        edit.insert_plain(markdown);
+        assert_eq!(edit.text(), "before ☐ پنل رصد\n☑ افزودن منابع after");
+        let (start, len) = edit.selection();
+        assert_eq!(len, 0);
+        assert_eq!(start, 7 + blankr_core::text::utf16_len("☐ پنل رصد\n☑ افزودن منابع"));
+        edit.undo();
+        assert_eq!(edit.text(), "before 😀 after");
+        edit.redo();
+        assert_eq!(edit.text(), "before ☐ پنل رصد\n☑ افزودن منابع after");
+
+        edit.set_checklist_clipboard(false);
+        edit.select_all();
+        edit.insert_plain(markdown);
+        assert_eq!(edit.text(), markdown.replace("\r\n", "\n"));
+    }
+
+    #[test]
+    fn task_copy_converts_only_selected_note_checkboxes() {
+        let fixture = TestEdit::new("Intro 😀\n☐ پنل رصد\n☑ افزودن منابع\nEnd");
+        let edit = fixture.0;
+        edit.select_all();
+        assert_eq!(edit.markdown_selection(), None);
+        edit.set_checklist_clipboard(true);
+        assert_eq!(edit.markdown_selection().as_deref(), Some("Intro 😀\n- [ ] پنل رصد\n- [x] افزودن منابع\nEnd"));
+        edit.set_selection(blankr_core::text::utf16_len("Intro 😀\n"), blankr_core::text::utf16_len("☐ پنل رصد"));
+        assert_eq!(edit.markdown_selection().as_deref(), Some("- [ ] پنل رصد"));
+        edit.set_selection(0, 5);
+        assert_eq!(edit.markdown_selection(), None);
+        edit.set_selection(0, 0);
+        assert_eq!(edit.markdown_selection(), None);
     }
 
     #[test]
