@@ -7,7 +7,8 @@ set -euo pipefail
 
 TAG="${1:?usage: scripts/verify-release-macos.sh vX.Y.Z}"
 VERSION="${TAG#v}"
-RELEASES="https://github.com/sabiqsabry/blankr/releases"
+REPOSITORY="${GITHUB_REPOSITORY:-sabiqsabry/blankr}"
+RELEASES="https://github.com/$REPOSITORY/releases"
 WORK="$(mktemp -d)"
 MOUNT="$WORK/image"
 cleanup() {

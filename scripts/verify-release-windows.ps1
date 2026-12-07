@@ -5,7 +5,8 @@ param([Parameter(Mandatory)] [string] $Tag)
 $ErrorActionPreference = "Stop"
 
 $version = $Tag.TrimStart("v")
-$releases = "https://github.com/sabiqsabry/blankr/releases"
+$repository = if ($env:GITHUB_REPOSITORY) { $env:GITHUB_REPOSITORY } else { "sabiqsabry/blankr" }
+$releases = "https://github.com/$repository/releases"
 $work = Join-Path ([IO.Path]::GetTempPath()) "blankr-release-check"
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $work | Out-Null
