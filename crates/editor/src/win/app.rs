@@ -776,6 +776,7 @@ impl App {
         };
         self.text.set_read_only(!editable);
         self.text.set_checklist_clipboard(kind == DocumentKind::Note);
+        self.text.set_markdown_paste(kind == DocumentKind::Note);
         self.text.set_spellcheck(!kind.is_viewer());
         self.text.set_wrapping(!kind.is_viewer() || wraps);
     }
@@ -958,6 +959,9 @@ impl App {
     fn insert_newline(&self) -> bool {
         if self.text.read_only() {
             return false;
+        }
+        if self.kind() == DocumentKind::Note && self.text.insert_heading_break() {
+            return true;
         }
         let (start, length) = self.text.selection();
         let (line_start, line) = self.text.line_at(start);

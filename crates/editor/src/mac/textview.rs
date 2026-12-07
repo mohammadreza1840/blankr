@@ -3,17 +3,21 @@
 
 use std::cell::{Cell, OnceCell};
 
-use blankr_core::{DocumentKind, editing, text::flatten_line_breaks};
+use blankr_core::theme::NOTE_FONT_SIZE;
+use blankr_core::{DocumentKind, editing, note_paste, text::flatten_line_breaks};
 use blankr_ui::mac::{mtm, ns, rect, toggle_checkbox_at};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSEvent, NSPasteboard, NSPasteboardTypeString, NSScrollView, NSTextContainer, NSTextInputClient, NSTextView,
-    NSView, NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification,
+    NSColor, NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSMutableParagraphStyle,
+    NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard, NSPasteboardTypeString, NSScrollView,
+    NSTextAlignment, NSTextContainer, NSTextInputClient, NSTextView, NSView, NSViewBoundsDidChangeNotification,
+    NSViewFrameDidChangeNotification, NSWritingDirection,
 };
-use objc2_foundation::{NSNotificationCenter, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSMutableAttributedString, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize};
 
+use super::platform;
 use super::ruler::Ruler;
 
 pub struct Ivars {
@@ -105,6 +109,18 @@ define_class!(
         #[unsafe(method(pasteAsPlainText:))]
         fn paste_as_plain_text(&self, _sender: Option<&AnyObject>) {
             self.insert_clipboard_text();
+        }
+
+        #[unsafe(method(insertNewline:))]
+        fn insert_newline(&self, sender: Option<&AnyObject>) {
+            let finish_heading = self.at_heading_end();
+            // SAFETY: NSTextView inserts the paragraph break with its ordinary undo handling.
+            let _: () = unsafe { msg_send![super(self), insertNewline: sender] };
+            if finish_heading {
+                // The old paragraph keeps its heading attributes; the new paragraph's
+                // insertion attributes use normal body text and natural writing direction.
+                unsafe { self.setTypingAttributes(&markdown_body_attributes()) };
+            }
         }
 
         #[unsafe(method(clipViewChanged:))]
@@ -260,6 +276,16 @@ impl TextView {
         unsafe {
             if let Some(text) = NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) {
                 let text = if self.ivars().kind.get() == DocumentKind::Note {
+                    let pasted = note_paste::parse(&text.to_string());
+                    if !pasted.headings.is_empty() {
+                        let styled = self.attributed_markdown(&pasted);
+                        self.insertText_replacementRange(&styled, self.selectedRange());
+                        // A trailing blank paragraph starts with body text, even after a heading.
+                        if styled.string().hasSuffix(&ns("\n")) {
+                            self.setTypingAttributes(&markdown_body_attributes());
+                        }
+                        return;
+                    }
                     ns(&editing::checklist_from_markdown(&text.to_string()))
                 } else {
                     text
@@ -268,6 +294,92 @@ impl TextView {
             }
         }
     }
+
+    fn at_heading_end(&self) -> bool {
+        let selection = self.selectedRange();
+        if self.ivars().kind.get() != DocumentKind::Note || selection.length != 0 {
+            return false;
+        }
+        let text = self.string();
+        let paragraph = text.paragraphRangeForRange(selection);
+        let contents = text.substringWithRange(paragraph).to_string();
+        let contents = contents.trim_end_matches(['\r', '\n', '\u{2028}', '\u{2029}']);
+        if selection.location != paragraph.location + blankr_core::text::utf16_len(contents) {
+            return false;
+        }
+        // SAFETY: AppKit's paragraph-style key; a text view stores NSParagraphStyle values.
+        unsafe { self.typingAttributes().objectForKey(NSParagraphStyleAttributeName) }
+            .and_then(|value| value.downcast::<NSParagraphStyle>().ok())
+            .is_some_and(|style| style.headerLevel() > 0)
+    }
+
+    fn attributed_markdown(&self, pasted: &note_paste::NotePaste) -> Retained<NSMutableAttributedString> {
+        let styled = attributed_markdown(pasted);
+        let selection = self.selectedRange();
+        let existing = self.string();
+        let before =
+            selection.location.checked_sub(1).map(|at| existing.substringWithRange(NSRange::new(at, 1)).to_string());
+        let end = selection.location + selection.length;
+        let after = (end < existing.length()).then(|| existing.substringWithRange(NSRange::new(end, 1)).to_string());
+        let is_break = |text: &str| text.starts_with(['\r', '\n', '\u{2028}', '\u{2029}']);
+        // A block paste in the middle of a paragraph gives both surrounding pieces
+        // their own paragraphs, so their fonts and paragraph styles stay separate.
+        if before.as_deref().is_some_and(|text| !is_break(text)) && !pasted.text.starts_with('\n') {
+            styled.insertAttributedString_atIndex(&platform::attributed("\n", &self.typingAttributes()), 0);
+        }
+        if after.as_deref().is_some_and(|text| !is_break(text)) && !pasted.text.ends_with('\n') {
+            // The boundary belongs to the pasted final paragraph, including its style.
+            let last = styled
+                .length()
+                .checked_sub(1)
+                .map(|at| unsafe { styled.attributesAtIndex_effectiveRange(at, std::ptr::null_mut()) });
+            let attributes = last.unwrap_or_else(markdown_body_attributes);
+            styled.appendAttributedString(&platform::attributed("\n", &attributes));
+        }
+        styled
+    }
+}
+
+/// Natural paragraph direction lets AppKit choose the correct edge for Persian and English.
+fn markdown_body_attributes() -> Retained<platform::Attributes> {
+    let paragraph = NSMutableParagraphStyle::new();
+    paragraph.setAlignment(NSTextAlignment::Natural);
+    paragraph.setBaseWritingDirection(NSWritingDirection::Natural);
+    // SAFETY: AppKit's keys, with values of their documented types.
+    unsafe {
+        platform::attributes(&[
+            (NSFontAttributeName, platform::note_font().as_ref()),
+            (NSForegroundColorAttributeName, NSColor::textColor().as_ref()),
+            (NSParagraphStyleAttributeName, paragraph.as_ref()),
+        ])
+    }
+}
+
+/// Build the whole replacement before inserting it, so text and heading styles share one undo.
+fn attributed_markdown(pasted: &note_paste::NotePaste) -> Retained<NSMutableAttributedString> {
+    let text = ns(&pasted.text);
+    let styled = NSMutableAttributedString::from_attributed_nsstring(&platform::attributed(
+        &pasted.text,
+        &markdown_body_attributes(),
+    ));
+    for heading in &pasted.headings {
+        let range = NSRange::new(heading.start, heading.len);
+        let paragraph_range = text.paragraphRangeForRange(range);
+        let paragraph = NSMutableParagraphStyle::new();
+        paragraph.setAlignment(NSTextAlignment::Natural);
+        paragraph.setBaseWritingDirection(NSWritingDirection::Natural);
+        paragraph.setHeaderLevel(heading.level.into());
+        paragraph.setParagraphSpacingBefore(NOTE_FONT_SIZE * heading.space_before());
+        paragraph.setParagraphSpacing(NOTE_FONT_SIZE * heading.space_after());
+        let font = NSFont::boldSystemFontOfSize(NOTE_FONT_SIZE * heading.font_scale());
+        // SAFETY: heading and paragraph offsets are inside the parsed UTF-16 text, and
+        // the values match AppKit's font and paragraph attribute keys.
+        unsafe {
+            styled.addAttribute_value_range(NSFontAttributeName, &font, paragraph_range);
+            styled.addAttribute_value_range(NSParagraphStyleAttributeName, &paragraph, paragraph_range);
+        }
+    }
+    styled
 }
 
 /// Visible width for text. The line-number gutter floats over the clip view and is

@@ -7,6 +7,7 @@ pub mod highlight;
 pub mod kind;
 pub mod markdown;
 pub mod naming;
+pub mod note_paste;
 pub mod rtf;
 pub mod session;
 pub mod text;

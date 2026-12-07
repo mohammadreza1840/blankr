@@ -5,7 +5,8 @@ use std::ffi::c_void;
 use std::sync::Once;
 
 use blankr_core::editing::{Edit, checklist_from_markdown, checklist_to_markdown, toggled_box};
-use blankr_core::theme::Rgba;
+use blankr_core::note_paste;
+use blankr_core::theme::{NOTE_FONT_SIZE, Rgba};
 use windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT};
 use windows::Win32::Globalization::{
     C2_LEFTTORIGHT, C2_RIGHTTOLEFT, CT_CTYPE2, GetStringTypeW, SCRIPT_CONTROL, SCRIPT_ITEM, SCRIPT_STATE, ScriptItemize,
@@ -204,6 +205,21 @@ unsafe extern "system" fn write_chunk(cookie: usize, buffer: *mut u8, size: i32,
     0
 }
 
+// RTF uses signed UTF-16 units, including surrogate pairs for supplementary characters.
+fn rtf_text(out: &mut String, text: &str) {
+    for unit in text.encode_utf16() {
+        match unit {
+            10 => out.push_str("\\par "),
+            9 => out.push_str("\\tab "),
+            92 | 123 | 125 => {
+                out.push('\\');
+                out.push(char::from_u32(unit as u32).unwrap());
+            }
+            32..=126 => out.push(char::from_u32(unit as u32).unwrap()),
+            _ => out.push_str(&format!("\\u{}?", unit as i16)),
+        }
+    }
+}
 fn char_format(mask: CFM_MASK) -> CHARFORMAT2W {
     let mut format = CHARFORMAT2W::default();
     format.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
@@ -298,6 +314,22 @@ impl RichEdit {
         unsafe { !GetPropW(self.hwnd, w!("Blankr.ChecklistClipboard")).is_invalid() }
     }
 
+    /// Rich note editors render pasted Markdown headings; Quick Notes stays plain text.
+    pub fn set_markdown_paste(&self, enabled: bool) {
+        // SAFETY: the property is a boolean marker, never dereferenced.
+        unsafe {
+            if enabled {
+                let _ = SetPropW(
+                    self.hwnd,
+                    w!("Blankr.MarkdownPaste"),
+                    Some(windows::Win32::Foundation::HANDLE(std::ptr::dangling_mut())),
+                );
+            } else {
+                let _ = RemovePropW(self.hwnd, w!("Blankr.MarkdownPaste"));
+            }
+        }
+    }
+
     pub fn paste_plain(&self) {
         if self.read_only() {
             return;
@@ -312,25 +344,151 @@ impl RichEdit {
     }
 
     fn insert_plain(&self, text: &str) {
+        // SAFETY: a query of this control's boolean marker.
+        if unsafe { !GetPropW(self.hwnd, w!("Blankr.MarkdownPaste")).is_invalid() } && self.insert_markdown(text) {
+            return;
+        }
         let text = if self.checklist_clipboard() { checklist_from_markdown(text) } else { text.to_owned() };
         self.replace_selection(&text.replace("\r\n", "\n").replace('\r', "\n"));
     }
 
-    // RichEdit can split a replacement at script/font boundaries; one paste or cut is one undo.
-    fn replace_selection(&self, text: &str) {
-        let collection = self.document().filter(|document| {
-            // SAFETY: grouping edits of this control's own document.
-            unsafe { document.BeginEditCollection().is_ok() }
-        });
-        self.insert(text);
+    fn insert_markdown(&self, source: &str) -> bool {
+        let paste = note_paste::parse(source);
+        if paste.headings.is_empty() {
+            return false;
+        }
+        let (start, selected) = self.selection();
+        // A heading is a paragraph: keep surrounding text and its style outside the block.
+        let before = start > 0 && self.text_range(start - 1, 1) != "\n";
+        let end = start + selected;
+        let after = end < self.len() && self.text_range(end, 1) != "\n" && !paste.text.ends_with('\n');
+        let inserted = format!("{}{}{}", if before { "\n" } else { "" }, paste.text, if after { "\n" } else { "" });
+        let length = blankr_core::text::utf16_len(&inserted);
+        let mut rtf = String::from("{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Segoe UI;}}\\uc1 ");
+        if before {
+            rtf.push_str("\\par ");
+        }
+        let mut at = 0;
+        for line in paste.text.split_inclusive('\n').chain(paste.text.is_empty().then_some("")) {
+            let heading =
+                paste.headings.iter().find(|heading| heading.start <= at && at <= heading.start + heading.len);
+            rtf.push_str("\\pard\\plain\\f0");
+            if paragraph_is_rtl(&line.encode_utf16().collect::<Vec<_>>()) {
+                rtf.push_str("\\rtlpar\\qr");
+            } else {
+                rtf.push_str("\\ltrpar\\ql");
+            }
+            let (scale, before, after, level) = heading.map_or((1.0, 0.0, 0.0, 9), |heading| {
+                (heading.font_scale(), heading.space_before(), heading.space_after(), heading.level - 1)
+            });
+            rtf.push_str(&format!(
+                "\\fs{}\\sb{}\\sa{}\\outlinelevel{} ",
+                (NOTE_FONT_SIZE * scale * 2.0).round() as i32,
+                (NOTE_FONT_SIZE * before * 20.0).round() as i32,
+                (NOTE_FONT_SIZE * after * 20.0).round() as i32,
+                level
+            ));
+            if heading.is_some() {
+                rtf.push_str("\\b\\keepn ");
+            }
+            rtf_text(&mut rtf, line);
+            at += blankr_core::text::utf16_len(line);
+        }
+        if after {
+            rtf.push_str("\\par ");
+        }
+        if inserted.ends_with('\n') {
+            rtf.push_str("\\pard\\plain\\f0\\fs22\\outlinelevel9 ");
+        }
+        rtf.push('}');
+        let collection = self.document().filter(|document| unsafe { document.BeginEditCollection().is_ok() });
+        self.insert_rtf(rtf.as_bytes());
+        // Selection streaming keeps the destination's final paragraph properties.
+        // Set that paragraph explicitly when the fragment has no terminal break.
+        if !inserted.ends_with('\n') {
+            let line_at = paste.text.rfind('\n').map_or(0, |at| blankr_core::text::utf16_len(&paste.text[..at + 1]));
+            let heading = paste
+                .headings
+                .iter()
+                .find(|heading| heading.start <= line_at && line_at <= heading.start + heading.len);
+            self.set_selection(start + length, 0);
+            if let Some(document) = self.document() {
+                unsafe {
+                    if let Ok(range) = document.Range((start + length) as i32, (start + length) as i32)
+                        && let Ok(para) = range.GetPara()
+                    {
+                        let _ = para.SetSpaceBefore(heading.map_or(0.0, |h| NOTE_FONT_SIZE * h.space_before()) as f32);
+                        let _ = para.SetSpaceAfter(heading.map_or(0.0, |h| NOTE_FONT_SIZE * h.space_after()) as f32);
+                        let _ = para.SetKeepWithNext(if heading.is_some() { -1 } else { 0 });
+                    }
+                }
+            }
+        }
+        self.set_selection(start + length, 0);
         if let Some(document) = collection {
-            // SAFETY: balances the successful BeginEditCollection above.
             unsafe {
                 let _ = document.EndEditCollection();
             }
         }
+        self.scroll_to_caret();
+        true
     }
 
+    /// Return at the end of a pasted heading starts an ordinary body paragraph.
+    pub fn insert_heading_break(&self) -> bool {
+        let (start, length) = self.selection();
+        if self.read_only() || length != 0 {
+            return false;
+        }
+        let mut paragraph = PARAFORMAT2::default();
+        paragraph.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+        send_ref(self.hwnd, EM_GETPARAFORMAT, 0, &mut paragraph);
+        let (line_start, line) = self.line_at(start);
+        // Unstyled RichEdit paragraphs can report outline level zero too.
+        // Pasted headings also carry spacing and bold type; body paragraphs do not.
+        if paragraph.bOutlineLevel >= 6
+            || paragraph.dySpaceBefore <= 0
+            || !self.format().bold
+            || start != line_start + blankr_core::text::utf16_len(line.trim_end_matches('\n'))
+        {
+            return false;
+        }
+        self.insert_rtf(
+            b"{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Segoe UI;}}\\par\\pard\\plain\\f0\\fs22\\outlinelevel9 }",
+        );
+        self.scroll_to_caret();
+        true
+    }
+
+    // Selection streaming records mixed scripts as one native paste operation.
+    fn replace_selection(&self, text: &str) {
+        let mut rtf = String::from("{\\rtf1\\ansi\\uc1 ");
+        rtf_text(&mut rtf, text);
+        rtf.push('}');
+        self.insert_rtf(rtf.as_bytes());
+    }
+
+    fn insert_rtf(&self, data: &[u8]) {
+        // RTF's \plain resets foreground color to Windows' automatic black.
+        // Resolve every reset against the app's current theme before insertion,
+        // including when a restored document has left the control default stale.
+        let color = window::themed(blankr_core::theme::TEXT);
+        let data = blankr_core::rtf::with_default_color(data, color);
+        // RichEdit uses its control default for the empty final paragraph and
+        // subsequent typing, even when the fragment supplies a trailing style.
+        let mut format = char_format(CFM_COLOR);
+        format.Base.crTextColor = colorref(color);
+        self.quietly(|| {
+            send_ref(self.hwnd, EM_SETCHARFORMAT, SCF_DEFAULT as usize, &mut format);
+        });
+        let mut reading = Reading { data: &data, at: 0 };
+        let mut stream = EDITSTREAM {
+            dwCookie: std::ptr::from_mut(&mut reading) as usize,
+            dwError: 0,
+            pfnCallback: Some(read_chunk),
+        };
+        send_ref(self.hwnd, EM_STREAMIN, (SF_RTF | SFF_SELECTION) as usize, &mut stream);
+    }
     fn markdown_selection(&self) -> Option<String> {
         if !self.checklist_clipboard() {
             return None;
@@ -938,7 +1096,11 @@ mod tests {
                 .unwrap()
             };
             let edit = RichEdit { hwnd };
+            send(hwnd, EM_SETUNDOLIMIT, 500, 0);
+            let options = send(hwnd, EM_GETLANGOPTIONS, 0, 0) as u32;
+            send(hwnd, EM_SETLANGOPTIONS, 0, (options & !IMF_AUTOFONTSIZEADJUST) as isize);
             edit.set_text(text);
+            edit.set_base_style(super::super::NOTE_FACE, NOTE_FONT_SIZE, blankr_core::theme::TEXT.light);
             Self(edit)
         }
 
@@ -1006,6 +1168,175 @@ mod tests {
         assert_eq!(edit.markdown_selection(), None);
         edit.set_selection(0, 0);
         assert_eq!(edit.markdown_selection(), None);
+    }
+
+    #[test]
+    fn markdown_heading_paste_styles_paragraphs_and_roundtrips() {
+        let fixture = TestEdit::new("");
+        let edit = fixture.0;
+        edit.set_checklist_clipboard(true);
+        edit.set_markdown_paste(true);
+        edit.insert_plain("# عنوان فارسی 😀\r\n\r\nمتن عادی\r\n## English subtitle\r\n- [ ] کار بعدی\r\n");
+        let text = "عنوان فارسی 😀\n\nمتن عادی\nEnglish subtitle\n☐ کار بعدی\n";
+        assert_eq!(edit.text(), text);
+        assert_eq!(edit.selection(), (blankr_core::text::utf16_len(text), 0));
+        let second = blankr_core::text::utf16_len("عنوان فارسی 😀\n\nمتن عادی\n");
+        let body = blankr_core::text::utf16_len("عنوان فارسی 😀\n\n");
+        for (at, size, bold) in [(0, 22.0, true), (body, 11.0, false), (second, 18.0, true)] {
+            edit.set_selection(at, 1);
+            let format = edit.format();
+            assert!((format.size - size).abs() < 0.06, "{format:?}");
+            assert_eq!(format.bold, bold);
+            let mut paragraph = PARAFORMAT2::default();
+            paragraph.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+            send_ref(edit.hwnd, EM_GETPARAFORMAT, 0, &mut paragraph);
+            let (before, after) = (paragraph.dySpaceBefore, paragraph.dySpaceAfter);
+            if bold {
+                assert!(before > 0 && after > 0);
+            } else {
+                assert_eq!((before, after), (0, 0));
+            }
+        }
+        edit.set_auto_direction(0, edit.len());
+        assert_eq!(fixture.paragraph(0), (true, PFA_RIGHT));
+        assert_eq!(fixture.paragraph(second), (false, PFA_LEFT));
+        let formatted = edit.rtf().unwrap();
+        assert!(blankr_core::rtf::has_formatting(&formatted, NOTE_FONT_SIZE));
+        let restored = TestEdit::new("");
+        assert!(restored.0.set_rtf(&formatted));
+        assert_eq!(restored.0.text(), text);
+        restored.0.set_selection(0, 1);
+        assert_eq!(restored.0.format().size, 22.0);
+        assert!(restored.0.format().bold);
+        edit.undo();
+        assert_eq!(edit.text(), "");
+        edit.redo();
+        assert_eq!(edit.text(), text);
+        edit.set_selection(0, 1);
+        assert_eq!(edit.format().size, 22.0);
+    }
+
+    #[test]
+    fn markdown_paste_uses_current_theme_without_a_theme_toggle() {
+        use blankr_core::theme::{Appearance, Look, TEXT};
+
+        for appearance in [Appearance::System, Appearance::Light, Appearance::Dark, Appearance::System] {
+            super::super::use_look(Look { appearance, ..Look::default() });
+            let color = window::themed(TEXT);
+            let fixture = TestEdit::new("");
+            let edit = fixture.0;
+            // A restored rich document can leave the control's default color stale.
+            edit.set_base_style(super::super::NOTE_FACE, NOTE_FONT_SIZE, TEXT.light);
+            let existing = blankr_core::rtf::with_default_color(b"{\\rtf1\\ansi\\fs22 existing}", color);
+            assert!(edit.set_rtf(&existing));
+            edit.set_markdown_paste(true);
+            edit.select_all();
+            edit.insert_plain("# عنوان فارسی\n\nBody text\n## زیرعنوان\n");
+
+            let assert_color = |at: usize| {
+                edit.set_selection(at, usize::from(at < edit.len()));
+                let mut format = char_format(CFM_COLOR);
+                send_ref(edit.hwnd, EM_GETCHARFORMAT, SCF_SELECTION as usize, &mut format);
+                assert_eq!(format.Base.dwEffects.0 & CFE_AUTOCOLOR.0, 0, "{appearance:?} at {at}");
+                assert_eq!(format.Base.crTextColor, colorref(color), "{appearance:?} at {at}");
+            };
+            for at in 0..=edit.len() {
+                assert_color(at);
+            }
+            edit.undo();
+            assert_eq!(edit.text(), "existing");
+            edit.redo();
+            assert_color(0);
+
+            edit.select_all();
+            edit.insert_plain("## عنوان");
+            edit.set_selection(edit.len(), 0);
+            assert!(edit.insert_heading_break());
+            edit.insert("متن عادی");
+            assert_color(edit.len() - 1);
+
+            let saved = blankr_core::rtf::to_automatic_color(&edit.rtf().unwrap(), &[TEXT.light, TEXT.dark]);
+            assert!(!blankr_core::rtf::has_custom_color(&saved));
+            assert!(edit.set_rtf(&blankr_core::rtf::with_default_color(&saved, color)));
+            assert_color(0);
+            assert_color(edit.len() - 1);
+            edit.set_selection(edit.len(), 0);
+            edit.insert_plain("\nادامهٔ متن");
+            assert_color(edit.len() - 1);
+        }
+    }
+
+    #[test]
+    fn markdown_paste_keeps_source_and_quick_notes_literal() {
+        let fixture = TestEdit::new("");
+        let edit = fixture.0;
+        let source = "# Title\n\n- [ ] task";
+        edit.insert_plain(source);
+        assert_eq!(edit.text(), source);
+        edit.select_all();
+        edit.set_checklist_clipboard(true);
+        edit.insert_plain(source);
+        assert_eq!(edit.text(), "# Title\n\n☐ task");
+        edit.select_all();
+        edit.set_markdown_paste(true);
+        edit.insert_plain(source);
+        assert_eq!(edit.text(), "Title\n\n☐ task");
+        edit.select_all();
+        edit.set_markdown_paste(false);
+        edit.set_checklist_clipboard(false);
+        edit.insert_plain(source);
+        assert_eq!(edit.text(), source);
+    }
+
+    #[test]
+    fn markdown_block_paste_preserves_surrounding_text_and_one_undo() {
+        let fixture = TestEdit::new("before 😀 after");
+        let edit = fixture.0;
+        edit.set_markdown_paste(true);
+        edit.set_selection(7, 2);
+        edit.insert_plain("# عنوان\nbody");
+        assert_eq!(edit.text(), "before \nعنوان\nbody\n after");
+        for at in [0, edit.len() - 1] {
+            edit.set_selection(at, 1);
+            assert!(!edit.format().bold);
+        }
+        edit.undo();
+        assert_eq!(edit.text(), "before 😀 after");
+        edit.redo();
+        assert_eq!(edit.text(), "before \nعنوان\nbody\n after");
+        edit.set_selection(8, 1);
+        assert!(edit.format().bold);
+        assert_eq!(edit.format().size, 22.0);
+    }
+
+    #[test]
+    fn return_after_markdown_heading_starts_body_text() {
+        let fixture = TestEdit::new("");
+        let edit = fixture.0;
+        edit.set_markdown_paste(true);
+        assert!(!edit.insert_heading_break(), "ordinary body text keeps native Return");
+        edit.insert_plain("## عنوان");
+        edit.undo();
+        assert_eq!(edit.text(), "");
+        edit.redo();
+        assert!(edit.format().bold);
+        edit.set_selection(1, 0);
+        assert!(!edit.insert_heading_break(), "a split inside a heading keeps native editing");
+        edit.set_selection(edit.len(), 0);
+        assert!(edit.insert_heading_break());
+        assert!(!edit.format().bold);
+        assert_eq!(edit.format().size, NOTE_FONT_SIZE);
+        assert_eq!(edit.text(), "عنوان\n");
+        edit.undo();
+        assert_eq!(edit.text(), "عنوان");
+        edit.set_selection(0, 1);
+        assert!(edit.format().bold);
+        edit.redo();
+        edit.set_selection(edit.len(), 0);
+        edit.insert("متن عادی");
+        edit.set_selection(edit.len() - 1, 1);
+        assert_eq!(edit.format().size, NOTE_FONT_SIZE);
+        assert!(!edit.format().bold);
     }
 
     #[test]

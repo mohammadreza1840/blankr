@@ -40,6 +40,7 @@ It opens as a compact, roughly square window that you can resize, maximize or ta
 - **Code** in 80+ languages is highlighted, with line numbers. Read-only until you unlock it.
 - **Find and replace**, and zoom (including a separate reading zoom for Markdown and code).
 - **Quiet formatting:** bold, italic, underline, size, alignment, checklists and numbered lists.
+- Paste Markdown into a note to turn headings into bold titles, with sizes and spacing for each heading level.
 - Optional line numbers, and an option to copy with or without line breaks.
 
 Shortcuts use ⌘ on macOS and Ctrl on Windows.
