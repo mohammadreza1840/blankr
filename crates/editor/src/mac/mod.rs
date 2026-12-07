@@ -27,10 +27,11 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventPhase, NSEventType, NSMenuItem, NSMenuItemValidation, NSTextDelegate, NSTextView,
-    NSTextViewDelegate, NSWindow, NSWindowDelegate, NSWorkspace, NSWorkspaceWillPowerOffNotification,
+    NSEventModifierFlags, NSEventPhase, NSEventType, NSMenuItem, NSMenuItemValidation, NSTextAttachmentCellProtocol,
+    NSTextDelegate, NSTextView, NSTextViewDelegate, NSWindow, NSWindowDelegate, NSWorkspace,
+    NSWorkspaceWillPowerOffNotification,
 };
-use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
+use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSRect, NSURL};
 
 thread_local! {
     static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
@@ -123,6 +124,11 @@ define_class!(
     }
 
     unsafe impl NSTextViewDelegate for Delegate {
+        #[unsafe(method(textView:doubleClickedOnCell:inRect:atIndex:))]
+        fn open_attachment(&self, _view: &NSTextView, cell: &ProtocolObject<dyn NSTextAttachmentCellProtocol>, _rect: NSRect, _index: usize) {
+            with(|app| app.open_attachment(cell));
+        }
+
         #[unsafe(method(textViewDidChangeSelection:))]
         fn selection_changed(&self, _notification: &NSNotification) {
             with(App::selection_changed);

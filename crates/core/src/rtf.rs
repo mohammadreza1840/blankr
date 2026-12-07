@@ -95,6 +95,93 @@ fn is_destination(word: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ContentDestination {
+    #[default]
+    Body,
+    Field,
+    Instruction,
+    Blocked,
+}
+
+#[derive(Clone, Default)]
+struct ContentGroup {
+    destination: ContentDestination,
+    prefix: bool,
+    ignorable: bool,
+    instruction: String,
+}
+
+/// Finds attachment destinations and hyperlink instructions only in document content.
+/// An unknown ignorable destination must not make its nested controls look visible.
+fn has_rich_content(rtf: &[u8], hyperlinks: bool) -> bool {
+    let mut group = ContentGroup::default();
+    let mut stack = Vec::new();
+    for (token, range) in Tokens::new(rtf) {
+        match token {
+            Token::Open => {
+                let destination = group.destination;
+                stack.push(group);
+                group = ContentGroup { destination, prefix: true, ..ContentGroup::default() };
+            }
+            Token::Close => group = stack.pop().unwrap_or_default(),
+            Token::Ignorable if group.prefix => group.ignorable = true,
+            Token::Word(word, _) if group.prefix => {
+                group.prefix = false;
+                if group.destination == ContentDestination::Blocked {
+                    continue;
+                }
+                match word {
+                    "pict" | "object" if group.destination != ContentDestination::Instruction => return true,
+                    "field" => group.destination = ContentDestination::Field,
+                    "fldinst" if group.destination == ContentDestination::Field => {
+                        group.destination = ContentDestination::Instruction;
+                    }
+                    // Word uses these ignorable wrappers around its image representation.
+                    "shppict" | "nonshppict" => group.destination = ContentDestination::Body,
+                    _ if group.ignorable || is_destination(word) => {
+                        group.destination = ContentDestination::Blocked;
+                    }
+                    _ => {}
+                }
+            }
+            Token::Text if group.destination == ContentDestination::Instruction && hyperlinks => {
+                // The instruction's first plain word identifies the field. URLs and
+                // labels containing "HYPERLINK" do not turn other fields into links.
+                let bytes = &rtf[range];
+                if bytes.len() != 1 || !bytes[0].is_ascii() {
+                    group.destination = ContentDestination::Blocked;
+                } else if bytes[0].is_ascii_whitespace() {
+                    if group.instruction.eq_ignore_ascii_case("HYPERLINK") {
+                        return true;
+                    }
+                    if !group.instruction.is_empty() {
+                        group.destination = ContentDestination::Blocked;
+                    }
+                } else if group.instruction.len() < "HYPERLINK".len() {
+                    group.instruction.push(char::from(bytes[0]));
+                } else {
+                    group.destination = ContentDestination::Blocked;
+                }
+            }
+            Token::Text => group.prefix = false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a note contains a picture or embedded object, even without ordinary text.
+pub fn has_embedded_objects(rtf: &[u8]) -> bool {
+    has_rich_content(rtf, false)
+}
+
+/// Whether plain text would lose a picture, embedded object, or hyperlink target.
+/// Windows file attachments use named hyperlink fields whose target must be retained.
+pub fn has_attachments(rtf: &[u8]) -> bool {
+    has_rich_content(rtf, true)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Alignment {
     Left,
@@ -117,8 +204,11 @@ struct State {
 }
 
 /// Whether any of the text is bold, italic, underlined, struck through, resized, moved
-/// from its natural edge, has custom line spacing, or there is a picture.
+/// from its natural edge, has custom line spacing, or there is an attachment or link.
 pub fn has_formatting(rtf: &[u8], note_points: f64) -> bool {
+    if has_attachments(rtf) {
+        return true;
+    }
     let normal = (note_points * 2.0).round() as i32;
     let mut state = State {
         bold: false,
@@ -192,7 +282,6 @@ pub fn has_formatting(rtf: &[u8], note_points: f64) -> bool {
                             ..state
                         };
                     }
-                    "pict" | "object" if !state.hidden => return true,
                     "par" | "line" | "tab" | "u" if formatted(&state) => return true,
                     w if is_destination(w) => state.hidden = true,
                     _ => {}
@@ -267,9 +356,115 @@ fn replace_colors(rtf: &[u8], from: usize, change: impl Fn(i32) -> Option<usize>
     out
 }
 
+/// RichEdit writes its conventional hyperlink blue into copied fields even when
+/// the link was inserted with the note's theme color. Reset only those link
+/// result runs; identical colors in ordinary text stay intentional colors.
+fn automatic_link_colors(rtf: &[u8]) -> Vec<u8> {
+    let Some(table) = color_table(rtf) else { return rtf.to_vec() };
+    let conventional = |index: i32| {
+        matches!(
+            usize::try_from(index).ok().and_then(|i| table.colors.get(i).copied().flatten()),
+            Some((0, 0, 255) | (128, 0, 128))
+        )
+    };
+    #[derive(Clone, Default)]
+    struct Group {
+        field: Option<usize>,
+        instruction: bool,
+        result: bool,
+        prefix: bool,
+        ignorable: bool,
+        blocked: bool,
+    }
+    #[derive(Default)]
+    struct Field {
+        instruction: String,
+        finished: bool,
+        hyperlink: bool,
+    }
+    let mut fields = Vec::<Field>::new();
+    let mut group = Group::default();
+    let mut stack = Vec::new();
+    let mut out = Vec::with_capacity(rtf.len());
+    let mut copied = 0;
+    for (token, range) in Tokens::new(rtf) {
+        match token {
+            Token::Open => {
+                stack.push(group.clone());
+                group.prefix = true;
+                group.ignorable = false;
+            }
+            Token::Close => group = stack.pop().unwrap_or_default(),
+            Token::Ignorable if group.prefix => group.ignorable = true,
+            Token::Word(word, number) => {
+                if group.prefix {
+                    group.prefix = false;
+                    if group.blocked {
+                        continue;
+                    }
+                    match word {
+                        "field" => {
+                            group.field = Some(fields.len());
+                            fields.push(Field::default());
+                            group.instruction = false;
+                            group.result = false;
+                        }
+                        "fldinst" if group.field.is_some() => group.instruction = true,
+                        "fldrslt" if group.field.is_some() => group.result = true,
+                        _ if group.ignorable || is_destination(word) || matches!(word, "pict" | "object") => {
+                            group.blocked = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if !group.blocked
+                    && group.result
+                    && group.field.is_some_and(|i| fields[i].hyperlink)
+                    && word == "cf"
+                    && number.is_some_and(conventional)
+                {
+                    out.extend_from_slice(&rtf[copied..range.start]);
+                    out.extend_from_slice(b"\\cf0");
+                    if rtf[range.end - 1] == b' ' {
+                        out.push(b' ');
+                    }
+                    copied = range.end;
+                }
+            }
+            Token::Text => {
+                group.prefix = false;
+                if !group.blocked
+                    && group.instruction
+                    && let Some(field) = group.field.map(|i| &mut fields[i])
+                    && !field.finished
+                {
+                    let bytes = &rtf[range];
+                    if bytes.len() != 1 || !bytes[0].is_ascii() {
+                        field.finished = true;
+                    } else if bytes[0].is_ascii_whitespace() {
+                        if !field.instruction.is_empty() {
+                            field.hyperlink = field.instruction.eq_ignore_ascii_case("HYPERLINK");
+                            field.finished = true;
+                        }
+                    } else if field.instruction.len() < "HYPERLINK".len() {
+                        field.instruction.push(char::from(bytes[0]));
+                    } else {
+                        field.finished = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.extend_from_slice(&rtf[copied..]);
+    out
+}
+
 /// Turns text in any of the `defaults` back into "automatic", so a saved note doesn't
 /// carry the theme it was written in.
 pub fn to_automatic_color(rtf: &[u8], defaults: &[Rgba]) -> Vec<u8> {
+    let normalized = automatic_link_colors(rtf);
+    let rtf = normalized.as_slice();
     let Some(table) = color_table(rtf) else { return rtf.to_vec() };
     let is_default = |index: i32| {
         let color = usize::try_from(index).ok().and_then(|i| table.colors.get(i).copied().flatten());
@@ -287,6 +482,8 @@ pub fn has_custom_color(rtf: &[u8]) -> bool {
 
 /// Shows "automatic" text in `color`.
 pub fn with_default_color(rtf: &[u8], color: Rgba) -> Vec<u8> {
+    let normalized = automatic_link_colors(rtf);
+    let rtf = normalized.as_slice();
     let entry = format!("\\red{}\\green{}\\blue{};", color.r, color.g, color.b);
     let (mut document, index) = match color_table(rtf) {
         Some(table) => {
@@ -412,6 +609,59 @@ mod tests {
         assert!(!has_formatting(&doc("{\\*\\unknown \\b hidden}plain"), 11.0));
     }
 
+    #[test]
+    fn embedded_attachments_are_kept_without_text() {
+        for body in [
+            "{\\pict\\pngblip 89504E47}",
+            "{\\*\\pict\\dibitmap0 28000000}",
+            "{\\*\\shppict{\\pict\\pngblip 89504E47}}",
+            "{\\nonshppict{\\pict\\wmetafile8 0100}}",
+            "{\\object\\objemb{\\*\\objclass Package}{\\*\\objdata 0100}}",
+            "{\\*\\object\\objemb{\\*\\objdata 0100}}",
+        ] {
+            let rich = doc(body);
+            assert!(has_embedded_objects(&rich), "{body}");
+            assert!(has_attachments(&rich), "{body}");
+            assert!(has_formatting(&rich, 11.0), "{body}");
+        }
+        for body in [
+            r"\\pict and \\object are literal text",
+            r"{\*\unknown {\pict\pngblip 8950}}",
+            r"{\info{\pict\pngblip 8950}}",
+            r"{\fonttbl{\object fake}}",
+            r"{\*\objdata \pict 8950}",
+            r"{\*\unknown\bin5 \pict}",
+        ] {
+            let rich = doc(body);
+            assert!(!has_embedded_objects(&rich), "{body}");
+            assert!(!has_attachments(&rich), "{body}");
+            assert!(!has_formatting(&rich, 11.0), "{body}");
+        }
+    }
+
+    #[test]
+    fn hyperlink_fields_keep_their_targets_without_extra_styling() {
+        for body in [
+            r#"{\field{\*\fldinst HYPERLINK "file:///C:/files/report.pdf"}{\fldrslt report.pdf}}"#,
+            r#"{\field{\*\fldinst  hyperlink "file:///C:/files/report.pdf"}{\fldrslt report.pdf}}"#,
+        ] {
+            let rich = doc(body);
+            assert!(has_attachments(&rich), "{body}");
+            assert!(has_formatting(&rich, 11.0), "{body}");
+            assert!(!has_embedded_objects(&rich), "a file link is not an embedded object");
+        }
+        for body in [
+            r#"{\field{\*\fldinst DATE}{\fldrslt HYPERLINK}}"#,
+            r#"{\field{\*\fldinst HYPERLINKED "file:///C:/files/report.pdf"}{\fldrslt report.pdf}}"#,
+            r#"{\*\fldinst HYPERLINK "file:///C:/files/report.pdf"}"#,
+            r#"{\*\unknown{\field{\*\fldinst HYPERLINK "file:///report.pdf"}{\fldrslt report.pdf}}}"#,
+            r"\\field \\fldinst HYPERLINK",
+        ] {
+            assert!(!has_attachments(&doc(body)), "{body}");
+            assert!(!has_formatting(&doc(body), 11.0), "{body}");
+        }
+    }
+
     const WHITE: Rgba = rgb(0xE5E5E7);
     const BLACK: Rgba = rgb(0x1D1D1F);
 
@@ -430,6 +680,28 @@ mod tests {
         assert!(text.contains("\\cf0 a\\cf2 red\\cf0 b\\cf0\\b c"), "{text}");
         assert!(has_custom_color(&saved));
         assert!(!has_custom_color(&to_automatic_color(&colored("\\cf1 a"), &[WHITE])));
+    }
+
+    #[test]
+    fn conventional_link_colors_follow_the_theme_without_recoloring_body_text() {
+        let rtf = br#"{\rtf1\ansi{\colortbl ;\red0\green0\blue255;\red128\green0\blue128;\red255\green0\blue0;}\cf1 Blue body\cf2 Purple body{{\field{\*\fldinst{HYPERLINK "file:///C:/file.pdf"}}{\fldrslt{\cf1 Blue link}{\cf2 Visited link}{\cf3 Custom red}}}}\cf1 Blue body again}"#;
+        let saved = String::from_utf8(to_automatic_color(rtf, &[WHITE, BLACK])).unwrap();
+        assert!(saved.contains("\\cf1 Blue body\\cf2 Purple body"), "{saved}");
+        assert!(saved.contains("{\\cf0 Blue link}{\\cf0 Visited link}{\\cf3 Custom red}"), "{saved}");
+        assert!(saved.contains("\\cf1 Blue body again"));
+        assert!(saved.contains("file:///C:/file.pdf"));
+        let shown = String::from_utf8(with_default_color(rtf, WHITE)).unwrap();
+        assert!(shown.contains("{\\cf4 Blue link}{\\cf4 Visited link}{\\cf3 Custom red}"), "{shown}");
+        assert!(shown.contains("\\cf1 Blue body\\cf2 Purple body"));
+
+        for body in [
+            r#"{\field{\*\fldinst MERGEFIELD HYPERLINK}{\fldrslt\cf1 Blue field}}"#,
+            r#"{\info{\field{\*\fldinst HYPERLINK "file:///C:/file.pdf"}{\fldrslt\cf1 Metadata}}}"#,
+            r#"{\*\unknown{\field{\*\fldinst HYPERLINK "file:///C:/file.pdf"}{\fldrslt\cf1 Ignored}}}"#,
+        ] {
+            let rich = format!("{{\\rtf1{{\\colortbl ;\\red0\\green0\\blue255;}}{body}}}");
+            assert_eq!(automatic_link_colors(rich.as_bytes()), rich.as_bytes());
+        }
     }
 
     #[test]

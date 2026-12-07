@@ -17,15 +17,17 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, ClassType, msg_send};
 use objc2_app_kit::{
-    NSAttributedStringDocumentFormats, NSColor, NSDocumentTypeDocumentAttribute, NSFont, NSFontAttributeName,
-    NSFontDescriptorSymbolicTraits, NSFontManager, NSFontTraitMask, NSFontWeightBold, NSFontWeightRegular,
-    NSForegroundColorAttributeName, NSMutableParagraphStyle, NSParagraphStyle, NSParagraphStyleAttributeName,
-    NSRTFTextDocumentType, NSTextAlignment, NSTextStorage, NSUnderlineStyleAttributeName,
+    NSAttachmentAttributeName, NSAttributedStringAppKitDocumentFormats, NSAttributedStringDocumentFormats, NSColor,
+    NSDocumentTypeDocumentAttribute, NSFont, NSFontAttributeName, NSFontDescriptorSymbolicTraits, NSFontManager,
+    NSFontTraitMask, NSFontWeightBold, NSFontWeightRegular, NSForegroundColorAttributeName, NSMutableParagraphStyle,
+    NSParagraphStyle, NSParagraphStyleAttributeName, NSRTFDTextDocumentType, NSRTFTextDocumentType, NSTextAlignment,
+    NSTextStorage, NSUnderlineStyleAttributeName,
 };
 use objc2_foundation::{
     NSAttributedString, NSAttributedStringEnumerationOptions, NSData, NSDataWritingOptions, NSDate, NSDateFormatter,
-    NSDictionary, NSKeyedArchiver, NSKeyedUnarchiver, NSLocale, NSMutableAttributedString, NSMutableDictionary,
-    NSNumber, NSRange, NSSearchPathDirectory, NSSize, NSString, NSStringEncoding, NSURL, NSUTF8StringEncoding,
+    NSDictionary, NSFileWrapperWritingOptions, NSKeyedArchiver, NSKeyedUnarchiver, NSLocale, NSMutableAttributedString,
+    NSMutableDictionary, NSNumber, NSRange, NSSearchPathDirectory, NSSize, NSString, NSStringEncoding, NSURL,
+    NSUTF8StringEncoding,
 };
 
 /// A tab's text with its formatting.
@@ -160,7 +162,7 @@ fn value<T: ClassType + objc2::DowncastTarget>(attributes: &Attributes, key: &NS
 
 /// RTF stores the system font as Helvetica Neue and drops dynamic colors. Map both back
 /// so a saved note reopens looking exactly like it did in the editor.
-fn normalized_after_rtf_read(raw: &NSAttributedString) -> Content {
+pub(super) fn normalized_after_rtf_read(raw: &NSAttributedString) -> Content {
     let result = NSMutableAttributedString::from_attributed_nsstring(raw);
     let manager = NSFontManager::sharedFontManager(mtm());
     each_run(raw, |attributes, range| {
@@ -193,7 +195,7 @@ fn normalized_after_rtf_read(raw: &NSAttributedString) -> Content {
 
 /// The editor colors text with the dynamic system text color. Writing it out would bake in
 /// black or white, so leave color off and let the reader apply its default.
-fn rtf_data(content: &NSAttributedString) -> Option<Retained<NSData>> {
+fn rich_copy(content: &NSAttributedString) -> Retained<NSMutableAttributedString> {
     let copy = NSMutableAttributedString::from_attributed_nsstring(content);
     let text_color = NSColor::textColor();
     each_run(content, |attributes, range| {
@@ -204,10 +206,19 @@ fn rtf_data(content: &NSAttributedString) -> Option<Retained<NSData>> {
             }
         }
     });
+    copy
+}
+
+fn rich_data(content: &NSAttributedString, attachments: bool) -> Option<Retained<NSData>> {
+    let copy = rich_copy(content);
     // SAFETY: AppKit's document attribute constants.
     unsafe {
-        let options = attributes(&[(NSDocumentTypeDocumentAttribute, NSRTFTextDocumentType.as_ref())]);
-        copy.dataFromRange_documentAttributes_error(NSRange::new(0, copy.length()), &options).ok()
+        if attachments {
+            copy.RTFDFromRange_documentAttributes(NSRange::new(0, copy.length()), &Attributes::new())
+        } else {
+            let options = attributes(&[(NSDocumentTypeDocumentAttribute, NSRTFTextDocumentType.as_ref())]);
+            copy.dataFromRange_documentAttributes_error(NSRange::new(0, copy.length()), &options).ok()
+        }
     }
 }
 
@@ -216,7 +227,18 @@ fn file_url(path: &Path) -> Option<Retained<NSURL>> {
 }
 
 fn is_rich_text(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rtf"))
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rtf") || e.eq_ignore_ascii_case("rtfd"))
+}
+
+pub(super) fn has_attachments(content: &NSAttributedString) -> bool {
+    let found = Cell::new(false);
+    each_run(content, |attributes, _| {
+        // SAFETY: AppKit's attachment attribute key.
+        if unsafe { attributes.objectForKey(NSAttachmentAttributeName) }.is_some() {
+            found.set(true);
+        }
+    });
+    found.get()
 }
 
 fn unreadable() -> io::Error {
@@ -252,6 +274,9 @@ impl Platform for MacPlatform {
     }
 
     fn has_formatting(&self, content: &Content) -> bool {
+        if has_attachments(content) {
+            return true;
+        }
         let found = Cell::new(false);
         each_run(content, |attributes, _| {
             // SAFETY: AppKit's attribute name constants.
@@ -278,12 +303,33 @@ impl Platform for MacPlatform {
         found.get()
     }
 
+    fn rich_text_extension(&self, content: &Content) -> &'static str {
+        if has_attachments(content) { "rtfd" } else { "rtf" }
+    }
+
+    fn has_attachments(&self, content: &Content) -> bool {
+        has_attachments(content)
+    }
+
     fn read_document(&self, path: &Path) -> io::Result<Content> {
         let url = file_url(path).ok_or_else(unreadable)?;
         if is_rich_text(path) {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rtfd")) && path.is_file() {
+                let data = NSData::with_bytes(&std::fs::read(path)?);
+                // SAFETY: flattened RTFD contains its attachment file wrappers.
+                let raw = unsafe {
+                    NSAttributedString::initWithRTFD_documentAttributes(NSAttributedString::alloc(), &data, None)
+                }
+                .ok_or_else(unreadable)?;
+                return Ok(normalized_after_rtf_read(&raw));
+            }
             // SAFETY: AppKit's reading option constants.
-            let options =
-                unsafe { attributes(&[(objc2_app_kit::NSDocumentTypeDocumentOption, NSRTFTextDocumentType.as_ref())]) };
+            let options = unsafe {
+                attributes(&[(
+                    objc2_app_kit::NSDocumentTypeDocumentOption,
+                    if path.is_dir() { NSRTFDTextDocumentType.as_ref() } else { NSRTFTextDocumentType.as_ref() },
+                )])
+            };
             // SAFETY: options of the expected types; no attributes are returned.
             let raw = unsafe {
                 NSAttributedString::initWithURL_options_documentAttributes_error(
@@ -310,7 +356,24 @@ impl Platform for MacPlatform {
         let url = file_url(path).ok_or(io::ErrorKind::InvalidInput)?;
         let failed = |e: Retained<objc2_foundation::NSError>| io::Error::other(e.localizedDescription().to_string());
         if is_rich_text(path) {
-            let data = rtf_data(content).ok_or_else(|| io::Error::other("could not create RTF"))?;
+            let rtfd = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rtfd"));
+            if !rtfd && has_attachments(content) {
+                return Err(io::Error::other("attachments need an RTFD note"));
+            }
+            if rtfd && path.is_dir() {
+                // Keep an existing native RTFD package a package. Flattened NSData
+                // cannot atomically replace the directory the user opened.
+                let copy = rich_copy(content);
+                // SAFETY: the whole attributed string with an empty options dictionary.
+                let wrapper = unsafe {
+                    copy.RTFDFileWrapperFromRange_documentAttributes(NSRange::new(0, copy.length()), &Attributes::new())
+                }
+                .ok_or_else(|| io::Error::other("could not create RTFD package"))?;
+                return wrapper
+                    .writeToURL_options_originalContentsURL_error(&url, NSFileWrapperWritingOptions::Atomic, None)
+                    .map_err(failed);
+            }
+            let data = rich_data(content, rtfd).ok_or_else(|| io::Error::other("could not create rich text"))?;
             data.writeToURL_options_error(&url, NSDataWritingOptions::Atomic).map_err(failed)
         } else {
             // SAFETY: writing a string atomically to a file URL.

@@ -11,10 +11,10 @@ A minimal notes app for **macOS** and **Windows**: open it, write, close. Nothin
 | Your computer | Download |
 |---|---|
 | **Mac**, macOS 13 or later, Apple silicon or Intel | [blankr-macOS-universal.dmg](https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-macOS-universal.dmg) |
-| **Windows** 10 or 11, x64 (Arm PCs need Windows 11, which runs it by emulation) | [blankr-Windows-x64-Setup.exe](https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-Windows-x64-Setup.exe) |
-| Windows, without installing, x64 | [blankr-Windows-x64-portable.zip](https://github.com/sabiqsabry/blankr/releases/latest/download/blankr-Windows-x64-portable.zip) |
+| **Windows** 10 or 11, x64 (Arm PCs need Windows 11, which runs it by emulation) | [blankr-Windows-x64-Setup.exe](https://github.com/mohammadreza1840/blankr/releases/latest/download/blankr-Windows-x64-Setup.exe) |
+| Windows, without installing, x64 | [blankr-Windows-x64-portable.zip](https://github.com/mohammadreza1840/blankr/releases/latest/download/blankr-Windows-x64-portable.zip) |
 
-[All releases and checksums](https://github.com/sabiqsabry/blankr/releases) · [Product page](https://sabiq.dev/products)
+[Windows releases and checksums](https://github.com/mohammadreza1840/blankr/releases) · [Upstream macOS releases](https://github.com/sabiqsabry/blankr/releases) · [Product page](https://sabiq.dev/products)
 
 One download holds everything: the editor and the menu bar / system tray panel. Nothing else needs installing.
 
@@ -41,9 +41,12 @@ It opens as a compact, roughly square window that you can resize, maximize or ta
 - **Find and replace**, and zoom (including a separate reading zoom for Markdown and code).
 - **Quiet formatting:** bold, italic, underline, size, alignment, checklists and numbered lists.
 - Paste Markdown into a note to turn headings into bold titles, with sizes and spacing for each heading level.
+- **Attachments:** use the paperclip to add images and files, or paste an image from the clipboard. Images appear inside the note. On Windows, you can also drop files onto the note or paste copied Explorer files; Ctrl+Shift+A opens the attachment picker.
 - Optional line numbers, and an option to copy with or without line breaks.
 
 Shortcuts use ⌘ on macOS and Ctrl on Windows.
+
+Images are saved inside rich notes (`.rtf` on Windows, `.rtfd` on macOS). On Windows, other attachments keep a separate copy in `%APPDATA%\Blankr\Attachments`; Ctrl+click their named link to open them. Keep that folder when moving or backing up notes with file attachments. On macOS, file attachments are embedded in the `.rtfd` note and open with a double-click.
 
 ## The panel
 

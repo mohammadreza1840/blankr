@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
+use blankr_core::attachments::AttachmentStore;
 use blankr_core::theme::{Appearance, EDITOR_BG, Look, NOTE_FONT_SIZE, TEXT, code_color};
 use blankr_core::workspace::{Platform, Workspace};
 use blankr_core::zoom::Zoom;
@@ -17,7 +18,9 @@ use blankr_ui::win::windows::Win32::Graphics::Gdi::{
 };
 use blankr_ui::win::windows::Win32::System::Ole::RevokeDragDrop;
 use blankr_ui::win::windows::Win32::UI::Controls::NMHDR;
-use blankr_ui::win::windows::Win32::UI::Controls::RichEdit::EN_SELCHANGE;
+use blankr_ui::win::windows::Win32::UI::Controls::RichEdit::{
+    EM_GETEVENTMASK, EM_SETEVENTMASK, EN_LINK, EN_SELCHANGE, ENLINK, ENM_LINK,
+};
 use blankr_ui::win::windows::Win32::UI::HiDpi::GetDpiForSystem;
 use blankr_ui::win::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use blankr_ui::win::windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
@@ -26,10 +29,11 @@ use blankr_ui::win::{
     Align, CODE_FACE, Canvas, Debounce, MenuItem, NOTE_FACE, Prefs, WindowSpec, after, alert, apply_glass,
     choose_files, client_size, create_window as new_window, dark, data_directory, destroy, dpi_scale, focus, focused,
     is_appearance_change, is_glass, keep_active, modifiers, move_window, popup_menu, post, quit_loop, redraw_all, send,
-    set_clipboard_text, show, surface_message, system_dark, themed, use_look, window_fill, work_area,
+    set_clipboard_text, shell_open, show, surface_message, system_dark, themed, use_look, window_fill, work_area,
 };
 use blankr_ui::{keys, messages, product, save_look, saved_look};
 
+use super::attachments;
 use super::find::{self, Find};
 use super::gutter::Gutter;
 use super::helper;
@@ -200,8 +204,8 @@ impl App {
         }
         let maximized = self.restore_frame();
         let text = self.text.hwnd;
-        // SAFETY: windows of this thread. Dropped files open as tabs instead of being
-        // embedded in the text.
+        // SAFETY: windows of this thread. Handle shell drops ourselves so the editor
+        // attaches files in notes and opens source files as tabs.
         unsafe {
             let _ = RevokeDragDrop(text);
             DragAcceptFiles(self.window, true);
@@ -396,6 +400,22 @@ impl App {
                     self.selecting.schedule(0.0, || {
                         super::with(App::update_selection);
                     });
+                } else if header.hwndFrom == self.text.hwnd
+                    && header.code == EN_LINK
+                    && self.kind() == DocumentKind::Note
+                {
+                    // SAFETY: EN_LINK carries an ENLINK with the clicked field's range.
+                    let link = unsafe { &*(lparam.0 as *const ENLINK) };
+                    if link.msg == WM_LBUTTONUP && modifiers().control {
+                        if let Some(path) = attachments::target_at(
+                            self.text,
+                            link.chrg.cpMin.max(0) as usize,
+                            link.chrg.cpMax.max(0) as usize,
+                        ) {
+                            self.open_attachment(path);
+                        }
+                        return Some(LRESULT(1));
+                    }
                 }
                 None
             }
@@ -432,6 +452,10 @@ impl App {
 
     fn text_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match message {
+            WM_PASTE if self.kind() == DocumentKind::Note => {
+                self.paste();
+                Some(LRESULT(0))
+            }
             WM_PAINT => {
                 // Any repaint may have scrolled.
                 self.gutter.scrolled();
@@ -449,7 +473,12 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_DROPFILES => {
-                self.open_files(&dropped_files(HDROP(wparam.0 as *mut _)));
+                let files = dropped_files(HDROP(wparam.0 as *mut _));
+                if self.kind() == DocumentKind::Note {
+                    self.attach_files(&files);
+                } else {
+                    self.open_files(&files);
+                }
                 Some(LRESULT(0))
             }
             _ => None,
@@ -470,6 +499,17 @@ impl App {
         focus(self.text.hwnd);
         let editable = !self.text.read_only();
         let selected = self.text.selection().1 > 0;
+        let attachment = (self.kind() == DocumentKind::Note)
+            .then(|| {
+                let mut point = at;
+                // The menu point is on screen; link lookup uses editor coordinates.
+                // SAFETY: converting a point for this control.
+                unsafe {
+                    let _ = blankr_ui::win::windows::Win32::Graphics::Gdi::ScreenToClient(self.text.hwnd, &mut point);
+                }
+                attachments::target_near(self.text, point)
+            })
+            .flatten();
         let item = |id, title, enabled| MenuItem::Command { id, title, checked: false, enabled };
         let chosen = popup_menu(
             self.window,
@@ -482,6 +522,9 @@ impl App {
                 item(4, "Paste\tCtrl+V", editable),
                 MenuItem::Separator,
                 item(5, "Select All\tCtrl+A", true),
+                MenuItem::Separator,
+                item(6, "Attach image or file…\tCtrl+Shift+A", editable && self.kind() == DocumentKind::Note),
+                item(7, "Open attachment\tCtrl+click", attachment.is_some()),
             ],
         );
         match chosen {
@@ -492,8 +535,14 @@ impl App {
                     self.text.copy();
                 }
             }
-            Some(4) => self.text.paste_plain(),
+            Some(4) => self.paste(),
             Some(5) => self.text.select_all(),
+            Some(6) => self.present_attach_panel(),
+            Some(7) => {
+                if let Some(path) = attachment {
+                    self.open_attachment(path);
+                }
+            }
             _ => {}
         }
     }
@@ -541,6 +590,10 @@ impl App {
         if key == u32::from(VK_RETURN.0) && in_text && !held.control && !held.alt && !held.shift {
             return self.insert_newline();
         }
+        if in_text && key == u32::from(VK_INSERT.0) && held.shift && !held.control && !held.alt {
+            self.paste();
+            return true;
+        }
         // Ctrl+Alt is AltGr on many keyboards, which types characters.
         if !held.control || held.alt {
             return false;
@@ -548,6 +601,10 @@ impl App {
         if in_text {
             let note = !self.kind().is_viewer();
             match u8::try_from(key).unwrap_or(0) {
+                b'V' => {
+                    self.paste();
+                    return true;
+                }
                 // In code these do nothing; left to the control they would style it.
                 letter @ (b'B' | b'I' | b'U') => {
                     if note {
@@ -574,6 +631,7 @@ impl App {
     /// A Ctrl shortcut that works wherever the keyboard is.
     pub fn shortcut(&self, key: u32, shift: bool) -> bool {
         match VIRTUAL_KEY(key as u16) {
+            VK_A if shift && self.kind() == DocumentKind::Note => self.present_attach_panel(),
             VK_T => self.new_tab(),
             VK_O => self.present_open_panel(),
             VK_W => self.close(),
@@ -597,8 +655,12 @@ impl App {
         if length == 0 || (!viewer && self.copy_line_breaks.get()) {
             return false;
         }
+        if !viewer && self.text.selection_has_attachments() {
+            // Native copying retains selected images and rich attachment data.
+            return false;
+        }
         // Code is copied as exact plain text, line breaks and all.
-        let mut text = self.text.text_range(start, length);
+        let mut text = self.text.visible_text_range(start, length);
         if !viewer {
             text = flatten_line_breaks(&editing::checklist_to_markdown(&text));
         }
@@ -777,6 +839,8 @@ impl App {
         self.text.set_read_only(!editable);
         self.text.set_checklist_clipboard(kind == DocumentKind::Note);
         self.text.set_markdown_paste(kind == DocumentKind::Note);
+        let events = send(self.text.hwnd, EM_GETEVENTMASK, 0, 0) as u32;
+        send(self.text.hwnd, EM_SETEVENTMASK, 0, (events | ENM_LINK) as isize);
         self.text.set_spellcheck(!kind.is_viewer());
         self.text.set_wrapping(!kind.is_viewer() || wraps);
     }
@@ -1084,6 +1148,55 @@ impl App {
         self.open_files(&paths);
     }
 
+    fn present_attach_panel(&self) {
+        if self.kind() != DocumentKind::Note || self.text.read_only() {
+            return;
+        }
+        let paths = choose_files(self.window, "Attach images or files", &[("All files", "*.*")]);
+        self.attach_files(&paths);
+        self.refocus();
+    }
+
+    fn attach_files(&self, paths: &[PathBuf]) {
+        if self.kind() != DocumentKind::Note || self.text.read_only() {
+            return;
+        }
+        let store = AttachmentStore::new(data_directory());
+        for path in paths {
+            // Decodable images embed in the note; other files keep a managed copy.
+            if self.text.insert_image_file(path).is_ok() {
+                continue;
+            }
+            match store.import(path) {
+                Ok(attachment) => attachments::insert_file(self.text, &attachment),
+                Err(error) => self.alert("The file couldn't be attached.", &format!("{}: {error}", path.display())),
+            }
+        }
+        if !paths.is_empty() {
+            self.text_changed();
+            self.update_selection();
+        }
+    }
+
+    fn paste(&self) {
+        if self.kind() == DocumentKind::Note && !self.text.read_only() {
+            let paths = attachments::clipboard_files(self.window);
+            if !paths.is_empty() {
+                self.attach_files(&paths);
+                return;
+            }
+        }
+        self.text.paste_plain();
+    }
+
+    fn open_attachment(&self, path: PathBuf) {
+        if path.is_file() {
+            shell_open(&path.to_string_lossy());
+        } else {
+            self.alert("The attachment couldn't be opened.", "Its saved copy is no longer available.");
+        }
+    }
+
     fn alert(&self, message: &str, detail: &str) {
         let (message, detail) = (message.to_owned(), detail.to_owned());
         // Deferred so it also works for files opened before the window is on screen.
@@ -1168,6 +1281,7 @@ impl App {
 
     pub fn run(&self, tool: Tool) {
         match tool {
+            Tool::Attach => self.present_attach_panel(),
             Tool::LineNumbers => self.toggle_line_numbers(),
             Tool::CopyLineBreaks => self.toggle_copy_line_breaks(),
             Tool::Preview => self.set_editing(false),

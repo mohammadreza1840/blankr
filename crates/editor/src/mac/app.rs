@@ -20,11 +20,12 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSAlert, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSModalResponseOK, NSOpenPanel,
-    NSScrollView, NSScrollerStyle, NSTextView, NSTextViewDelegate, NSWindow, NSWindowDelegate, NSWindowOrderingMode,
-    NSWindowStyleMask,
+    NSScrollView, NSScrollerStyle, NSTextAttachmentCellProtocol, NSTextView, NSTextViewDelegate, NSWindow,
+    NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSMutableAttributedString, NSNumber, NSNumberFormatter, NSNumberFormatterStyle, NSRange, NSSize,
+    NSFileWrapperWritingOptions, NSMutableAttributedString, NSNumber, NSNumberFormatter, NSNumberFormatterStyle,
+    NSRange, NSSize, NSURL,
 };
 
 use super::display::Display;
@@ -655,6 +656,54 @@ impl App {
         }
     }
 
+    fn present_attachment_panel(&self) {
+        if self.workspace.borrow().active().kind != DocumentKind::Note {
+            return;
+        }
+        let panel = NSOpenPanel::openPanel(mtm());
+        panel.setAllowsMultipleSelection(true);
+        panel.setCanChooseDirectories(false);
+        panel.setCanChooseFiles(true);
+        panel.setMessage(Some(&ns("Attach images or files to this note")));
+        panel.setPrompt(Some(&ns("Attach")));
+        if panel.runModal() == NSModalResponseOK {
+            for url in panel.URLs() {
+                if let Some(path) = url.path() {
+                    let path = PathBuf::from(path.to_string());
+                    if let Err(error) = self.text.attach_file(&path) {
+                        self.alert("blankr. couldn't attach this file.", &error.to_string());
+                    }
+                }
+            }
+            self.refocus();
+        }
+    }
+
+    /// An attachment stays embedded in the note; opening exports a separate copy.
+    pub fn open_attachment(&self, cell: &ProtocolObject<dyn NSTextAttachmentCellProtocol>) {
+        // SAFETY: AppKit supplied the cell belonging to the double-clicked attachment.
+        let Some(wrapper) = (unsafe { cell.attachment() }).and_then(|a| a.fileWrapper()) else { return };
+        let name = wrapper.preferredFilename().map(|n| n.to_string()).unwrap_or_else(|| "Attachment".to_owned());
+        let name = blankr_core::naming::sanitized_file_name(Some(&name)).unwrap_or_else(|| "Attachment".to_owned());
+        let directory = data_directory().join("opened-attachments").join(blankr_core::session::new_id());
+        let open = || -> Result<(), String> {
+            std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+            let path = directory.join(name);
+            let url = NSURL::fileURLWithPath(&ns(&path.to_string_lossy()));
+            wrapper
+                .writeToURL_options_originalContentsURL_error(&url, NSFileWrapperWritingOptions::Atomic, None)
+                .map_err(|e| e.localizedDescription().to_string())?;
+            if NSWorkspace::sharedWorkspace().openURL(&url) {
+                Ok(())
+            } else {
+                Err("No application could open this attachment.".to_owned())
+            }
+        };
+        if let Err(error) = open() {
+            self.alert("blankr. couldn't open this attachment.", &error);
+        }
+    }
+
     /// Shown as a sheet, so the message appears where the user is looking.
     fn alert(&self, message: &str, detail: &str) {
         let (message, detail) = (message.to_owned(), detail.to_owned());
@@ -713,6 +762,7 @@ impl App {
             Tool::AlignRight => format(|v| formatting::set_alignment(v, Align::Right)),
             Tool::Checklist => format(formatting::insert_checklist),
             Tool::NumberedList => format(formatting::toggle_numbered),
+            Tool::Attach => self.present_attachment_panel(),
             Tool::LineNumbers => self.toggle_line_numbers(),
             Tool::Preview => self.set_editing(false),
             Tool::Source => self.set_editing(true),

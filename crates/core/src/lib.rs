@@ -2,6 +2,7 @@
 //! tabs and autosave, language detection, syntax highlighting, Markdown, list editing,
 //! zoom and colors. Both the macOS and Windows editors are thin layers over this crate.
 
+pub mod attachments;
 pub mod editing;
 pub mod highlight;
 pub mod kind;

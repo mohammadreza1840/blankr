@@ -1,6 +1,7 @@
 //! The Windows editor: starting up, keeping to one copy, and the messages that reach it.
 
 mod app;
+mod attachments;
 mod find;
 mod gutter;
 mod helper;

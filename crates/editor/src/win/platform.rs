@@ -39,7 +39,7 @@ impl Content {
 
     /// The content of a rich text control.
     pub fn from_control(edit: &RichEdit, crlf: bool) -> Content {
-        let text = edit.text().into();
+        let text = edit.visible_text().into();
         let rtf = edit.rtf().map(|data| rtf::to_automatic_color(&data, &default_colors()));
         let formatted = rtf.as_deref().is_some_and(|data| rtf::has_formatting(data, NOTE_FONT_SIZE));
         let keep = formatted || rtf.as_deref().is_some_and(rtf::has_custom_color);
@@ -96,7 +96,7 @@ impl WinPlatform {
         }
         let data = rtf::to_automatic_color(data, &default_colors());
         let content = Content {
-            text: self.scratch.text().into(),
+            text: self.scratch.visible_text().into(),
             formatted: rtf::has_formatting(&data, NOTE_FONT_SIZE),
             rtf: Some(data.into()),
             crlf: true,
@@ -122,11 +122,15 @@ impl Platform for WinPlatform {
     }
 
     fn is_empty(&self, content: &Content) -> bool {
-        content.text.is_empty()
+        content.text.is_empty() && !self.has_attachments(content)
     }
 
     fn has_formatting(&self, content: &Content) -> bool {
         content.formatted
+    }
+
+    fn has_attachments(&self, content: &Content) -> bool {
+        content.rtf.as_deref().is_some_and(rtf::has_attachments)
     }
 
     fn read_document(&self, path: &Path) -> io::Result<Content> {
@@ -282,5 +286,86 @@ mod tests {
         assert_eq!(&*single.text, text);
         assert!(!single.formatted);
         assert!(single.rtf.is_none(), "single spacing alone must not retain RTF");
+    }
+
+    /// An actual image decoder input, so the persistence test starts with insertion.
+    fn red_pixel_bitmap() -> Vec<u8> {
+        let mut bytes = vec![0u8; 58];
+        bytes[..2].copy_from_slice(b"BM");
+        bytes[2..6].copy_from_slice(&58u32.to_le_bytes());
+        bytes[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bytes[18..22].copy_from_slice(&1i32.to_le_bytes());
+        bytes[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bytes[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bytes[28..30].copy_from_slice(&24u16.to_le_bytes());
+        bytes[54..58].copy_from_slice(&[0, 0, 255, 0]);
+        bytes
+    }
+
+    #[test]
+    fn attachments_survive_snapshot_disk_and_user_text_promotion() {
+        use blankr_core::attachments::AttachmentStore;
+        use blankr_core::workspace::Workspace;
+
+        let root = std::env::temp_dir().join(format!("blankr-persistence-{}", blankr_core::session::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let image = root.join("red.bmp");
+        std::fs::write(&image, red_pixel_bitmap()).unwrap();
+        let file = root.join("report فارسی #1.pdf");
+        std::fs::write(&file, b"attachment bytes").unwrap();
+        let attachment = AttachmentStore::new(root.join("attachments")).import(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+
+        let source = TestEdit::new();
+        source.edit.set_markdown_paste(true);
+        source.edit.set_base_style(NOTE_FACE, NOTE_FONT_SIZE, TEXT.light);
+        let scratch = TestEdit::new();
+        let platform = WinPlatform { scratch: scratch.edit };
+        source.edit.insert_image_file(&image).unwrap();
+        let image_only = Content::from_control(&source.edit, true);
+        assert!(image_only.text.trim().is_empty(), "there is no ordinary image text");
+        assert!(platform.has_attachments(&image_only));
+        assert!(!platform.is_empty(&Content { text: "".into(), ..image_only.clone() }));
+        assert!(rtf::has_embedded_objects(image_only.rtf.as_deref().unwrap()));
+
+        source.edit.set_text("");
+        super::super::attachments::insert_file(source.edit, &attachment);
+        let file_only = Content::from_control(&source.edit, true);
+        assert!(platform.has_attachments(&file_only));
+        assert!(file_only.text.contains(&attachment.name));
+        assert!(!file_only.text.contains("HYPERLINK"), "plain exports keep only the visible label");
+        assert!(!rtf::has_embedded_objects(file_only.rtf.as_deref().unwrap()));
+
+        for (index, content) in [image_only, file_only].into_iter().enumerate() {
+            let snapshot = platform.encode_snapshot(&content).unwrap();
+            let restored = platform.decode_snapshot(&snapshot).unwrap();
+            assert!(platform.has_attachments(&restored));
+            assert_eq!(restored.rtf, content.rtf);
+            assert_eq!(restored.crlf, content.crlf);
+
+            let rich_path = root.join(format!("roundtrip-{index}.rtf"));
+            platform.write_document(&restored, &rich_path).unwrap();
+            let reloaded = platform.read_document(&rich_path).unwrap();
+            assert_eq!(reloaded.rtf, content.rtf);
+            assert!(platform.has_attachments(&reloaded));
+
+            let original = root.join(format!("original-{index}.txt"));
+            std::fs::write(&original, "keep original").unwrap();
+            let mut workspace =
+                Workspace::open(WinPlatform { scratch: scratch.edit }, root.join(format!("session-{index}")));
+            assert!(workspace.open_files(std::slice::from_ref(&original)).is_empty());
+            let id = workspace.selected_id().to_owned();
+            workspace.set_active_content(&id, content.clone());
+            workspace.mark_edited();
+            workspace.save_all_for_termination().unwrap();
+            assert_eq!(std::fs::read_to_string(&original).unwrap(), "keep original");
+            let promoted = workspace.active().file.as_ref().unwrap();
+            assert_eq!(promoted.extension().unwrap(), "rtf");
+            let saved = workspace.platform.read_document(promoted).unwrap();
+            assert_eq!(saved.rtf, content.rtf);
+        }
+        assert_eq!(std::fs::read(&attachment.path).unwrap(), b"attachment bytes");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

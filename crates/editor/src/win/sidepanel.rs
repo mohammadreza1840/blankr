@@ -18,6 +18,7 @@ use blankr_ui::win::{
 /// A command a tool button runs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tool {
+    Attach,
     Bold,
     Italic,
     Underline,
@@ -123,6 +124,7 @@ fn appearance(tool: Tool, model: &Model) -> (&'static str, bool, &'static str) {
     use Tool::*;
     let format = model.selection.format;
     match tool {
+        Attach => ("\u{E723}", false, "Attach image or file (Ctrl+Shift+A)"),
         Bold => ("\u{E8DD}", format.bold, "Bold (Ctrl+B)"),
         Italic => ("\u{E8DB}", format.italic, "Italic (Ctrl+I)"),
         Underline => ("\u{E8DC}", format.underline, "Underline (Ctrl+U)"),
@@ -367,6 +369,7 @@ impl SidePanel {
         let mut size_after = None;
         let mut spacing_after = None;
         if !model.kind.is_viewer() {
+            layout.extend([Some(Attach), divider]);
             layout.extend([Some(Bold), Some(Italic), Some(Underline), divider, Some(Larger)]);
             size_after = Some(layout.len());
             layout.extend([Some(Smaller), divider, Some(MoreSpacing)]);

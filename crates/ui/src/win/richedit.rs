@@ -20,6 +20,9 @@ use windows::core::{Interface, PCWSTR, PWSTR, w};
 use super::wide;
 use super::window::{self, colorref, create_control, modifiers, send, send_ref, subclass};
 
+#[path = "attachments.rs"]
+mod attachments;
+
 // Messages shared with the plain edit control.
 const EM_LINEINDEX: u32 = 0x00BB;
 const EM_SCROLLCARET: u32 = 0x00B7;
@@ -334,6 +337,21 @@ impl RichEdit {
         if self.read_only() {
             return;
         }
+        // Rich fragments keep mixed image/text selections and named file links
+        // intact after native copy/cut. Ordinary text still follows note paste rules.
+        if self.accepts_attachments()
+            && let Some(rtf) = attachments::clipboard_note_rtf(self.hwnd)
+            && self.paste_attachment_rtf(&rtf)
+        {
+            return;
+        }
+        // Notes accept screenshots before looking at a clipboard's alternate text.
+        if self.accepts_attachments()
+            && let Some(picture) = attachments::clipboard_picture(self.hwnd)
+        {
+            self.insert_picture(&picture);
+            return;
+        }
         if self.checklist_clipboard()
             && let Some(text) = window::clipboard_text(self.hwnd)
         {
@@ -341,6 +359,57 @@ impl RichEdit {
             return;
         }
         send(self.hwnd, EM_PASTESPECIAL, CF_UNICODETEXT, 0);
+    }
+
+    fn accepts_attachments(&self) -> bool {
+        // SAFETY: a boolean marker set only on the main rich note editor.
+        unsafe { !GetPropW(self.hwnd, w!("Blankr.MarkdownPaste")).is_invalid() }
+    }
+
+    fn paste_attachment_rtf(&self, data: &[u8]) -> bool {
+        if self.read_only() || !self.accepts_attachments() || !blankr_core::rtf::has_attachments(data) {
+            return false;
+        }
+        self.insert_note_rtf(data);
+        true
+    }
+
+    /// Inserts a static picture in a note, embedded in its saved RTF.
+    pub fn insert_image_file(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if self.read_only() || !self.accepts_attachments() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "this document cannot attach pictures",
+            ));
+        }
+        if std::fs::metadata(path)?.len() > 64 * 1024 * 1024 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the picture is too large"));
+        }
+        let data = std::fs::read(path)?;
+        let picture = attachments::Picture::decode(&data)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "this picture could not be read"))?;
+        self.insert_picture(&picture);
+        Ok(())
+    }
+
+    fn insert_picture(&self, picture: &attachments::Picture) {
+        const EM_GETRECT: u32 = 0x00B2;
+        let mut rect = RECT::default();
+        send_ref(self.hwnd, EM_GETRECT, 0, &mut rect);
+        let width = f64::from((rect.right - rect.left - 16).max(64)) / window::dpi_scale(self.hwnd);
+        let (start, _) = self.selection();
+        let before = start > 0 && self.text_range(start - 1, 1) != "\n";
+        self.insert_rtf(&picture.rtf(width, before));
+        self.scroll_to_caret();
+    }
+
+    /// Inserts a generated note fragment with automatic colors resolved for the
+    /// active theme. Attachments and links share the native paste/undo operation.
+    pub fn insert_note_rtf(&self, data: &[u8]) {
+        if !self.read_only() && self.accepts_attachments() {
+            self.insert_rtf(data);
+            self.scroll_to_caret();
+        }
     }
 
     fn insert_plain(&self, text: &str) {
@@ -490,14 +559,14 @@ impl RichEdit {
         send_ref(self.hwnd, EM_STREAMIN, (SF_RTF | SFF_SELECTION) as usize, &mut stream);
     }
     fn markdown_selection(&self) -> Option<String> {
-        if !self.checklist_clipboard() {
+        if !self.checklist_clipboard() || self.selection_has_attachments() {
             return None;
         }
         let (start, len) = self.selection();
         if len == 0 {
             return None;
         }
-        let text = self.text_range(start, len);
+        let text = self.visible_text_range(start, len);
         let markdown = checklist_to_markdown(&text);
         (markdown != text).then_some(markdown)
     }
@@ -546,6 +615,28 @@ impl RichEdit {
 
     pub fn text(&self) -> String {
         String::from_utf16_lossy(&self.utf16())
+    }
+
+    /// User-facing plain text. Unlike `text`, this omits hidden field instructions.
+    /// Its offsets must not be used as native RichEdit character positions.
+    pub fn visible_text(&self) -> String {
+        self.visible_text_range(0, self.len())
+    }
+
+    /// Visible text in a range addressed with native UTF-16 positions.
+    pub fn visible_text_range(&self, start: usize, len: usize) -> String {
+        let end = start.saturating_add(len).min(self.len());
+        if end <= start {
+            return String::new();
+        }
+        let visible = self.document().and_then(|document| {
+            // SAFETY: this is an in-bounds range of this control's document.
+            unsafe {
+                let range = document.Range(start as i32, end as i32).ok()?.cast::<ITextRange2>().ok()?;
+                range.GetText2(tomNoHidden.0).ok().map(|text| text.to_string())
+            }
+        });
+        visible.map_or_else(|| self.text_range(start, len), |text| text.replace(['\r', '\u{000b}'], "\n"))
     }
 
     /// The text from `start` for `len` units.
@@ -604,10 +695,14 @@ impl RichEdit {
     }
 
     pub fn rtf(&self) -> Option<Vec<u8>> {
+        self.stream_out_rtf(SF_RTF as usize)
+    }
+
+    fn stream_out_rtf(&self, format: usize) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         let mut stream =
             EDITSTREAM { dwCookie: std::ptr::from_mut(&mut out) as usize, dwError: 0, pfnCallback: Some(write_chunk) };
-        send_ref(self.hwnd, EM_STREAMOUT, SF_RTF as usize, &mut stream);
+        send_ref(self.hwnd, EM_STREAMOUT, format, &mut stream);
         let error = stream.dwError;
         while out.last() == Some(&0) {
             out.pop();
@@ -636,6 +731,27 @@ impl RichEdit {
     pub fn select_all(&self) {
         let mut range = CHARRANGE { cpMin: 0, cpMax: -1 };
         send_ref(self.hwnd, EM_EXSETSEL, 0, &mut range);
+    }
+
+    /// Native copy must retain selected pictures and embedded objects.
+    pub fn selection_has_objects(&self) -> bool {
+        let (_, len) = self.selection();
+        if len == 0 {
+            return false;
+        }
+        // RichEdit's inline pictures need not appear in IRichEditOle's object
+        // collection, but selection streaming always includes their pict data.
+        self.stream_out_rtf((SF_RTF | SFF_SELECTION) as usize)
+            .as_deref()
+            .is_some_and(blankr_core::rtf::has_embedded_objects)
+    }
+
+    /// Native copy keeps image data and named hyperlink targets together.
+    pub fn selection_has_attachments(&self) -> bool {
+        if self.selection().1 == 0 {
+            return false;
+        }
+        self.stream_out_rtf((SF_RTF | SFF_SELECTION) as usize).as_deref().is_some_and(blankr_core::rtf::has_attachments)
     }
 
     /// Replaces the selection, as typing would, so it can be undone.
@@ -1066,6 +1182,170 @@ mod tests {
     use super::*;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::Controls::{EM_GETMODIFY, EM_SETMODIFY};
+
+    #[test]
+    fn image_attachment_survives_native_undo_and_rtf_roundtrip() {
+        let fixture = TestEdit::new("before after");
+        let edit = fixture.0;
+        let picture = attachments::Picture::decode(&attachments::test_bitmap()).unwrap();
+        edit.set_selection(7, 0);
+        edit.insert_picture(&picture);
+        let text = edit.text();
+        assert_eq!(text, "before \n \nafter");
+        let has_picture = |rtf: &[u8]| String::from_utf8_lossy(rtf).contains("\\pict");
+        let saved = edit.rtf().unwrap();
+        assert!(has_picture(&saved));
+        assert!(blankr_core::rtf::has_formatting(&saved, NOTE_FONT_SIZE));
+        edit.undo();
+        assert_eq!(edit.text(), "before after");
+        assert!(!has_picture(&edit.rtf().unwrap()));
+        edit.redo();
+        assert_eq!(edit.text(), text);
+        assert!(has_picture(&edit.rtf().unwrap()));
+        let restored = TestEdit::new("");
+        assert!(restored.0.set_rtf(&saved));
+        assert_eq!(restored.0.text(), text);
+        assert!(has_picture(&restored.0.rtf().unwrap()));
+    }
+
+    #[test]
+    fn selected_images_bypass_plain_checklist_copy() {
+        let fixture = TestEdit::new("☐ Task");
+        let edit = fixture.0;
+        edit.set_checklist_clipboard(true);
+        edit.set_selection(edit.len(), 0);
+        let picture = attachments::Picture::decode(&attachments::test_bitmap()).unwrap();
+        edit.insert_picture(&picture);
+        edit.select_all();
+        assert!(edit.selection_has_objects());
+        assert!(edit.selection_has_attachments());
+        assert_eq!(edit.markdown_selection(), None, "native copy must keep the selected picture");
+        edit.set_selection(0, 6);
+        assert!(!edit.selection_has_objects());
+        assert_eq!(edit.markdown_selection().as_deref(), Some("- [ ] Task"));
+        edit.set_selection(edit.len(), 0);
+        assert!(!edit.selection_has_objects());
+    }
+
+    #[test]
+    fn visible_text_omits_link_instructions_without_changing_native_positions() {
+        let fixture = TestEdit::new("");
+        let edit = fixture.0;
+        let rtf = br#"{\rtf1\ansi\uc1 Before \u-10179?\u-8704?\par {\field{\*\fldinst HYPERLINK "file:///C:/private/report.pdf"}{\fldrslt Friendly name}}\par \u9744? Task}"#;
+        assert!(edit.set_rtf(rtf));
+        let native = edit.text();
+        assert!(native.contains("HYPERLINK"));
+        let visible = "Before 😀\nFriendly name\n☐ Task";
+        assert_eq!(edit.visible_text(), visible);
+        let label = native.find("Friendly name").unwrap();
+        let start = blankr_core::text::utf16_len(&native[..label]);
+        edit.set_selection(start, 13);
+        let selection = edit.selection();
+        assert_eq!(edit.visible_text_range(start, 13), "Friendly name");
+        assert_eq!(edit.selection(), selection);
+        edit.select_all();
+        edit.set_checklist_clipboard(true);
+        assert!(edit.selection_has_attachments());
+        assert_eq!(edit.markdown_selection(), None, "native copy must keep the hyperlink target");
+        assert_eq!(edit.text(), native, "native offset reads keep hidden instructions");
+    }
+
+    #[test]
+    fn selected_attachment_rtf_survives_cut_and_paste_undo() {
+        let source = TestEdit::new("");
+        let edit = source.0;
+        edit.set_markdown_paste(true);
+        edit.set_checklist_clipboard(true);
+        edit.insert_plain("☐ Task before image");
+        let picture = attachments::Picture::decode(&attachments::test_bitmap()).unwrap();
+        edit.insert_picture(&picture);
+        edit.insert_note_rtf(br#"{\rtf1\ansi\uc1 {\field{\*\fldinst HYPERLINK "file:///C:/Attachments/report.pdf"}{\fldrslt Report.pdf}}\par End}"#);
+        edit.select_all();
+        assert!(edit.selection_has_attachments());
+        assert_eq!(edit.markdown_selection(), None);
+        // This is the native RTF format published by copy/cut. Reading its bytes
+        // directly keeps this test independent of the user's system clipboard.
+        edit.set_selection(0, edit.len());
+        let fragment = edit.stream_out_rtf((SF_RTF | SFF_SELECTION) as usize).unwrap();
+        let visible = edit.visible_text();
+        assert!(blankr_core::rtf::has_embedded_objects(&fragment));
+        assert!(String::from_utf8_lossy(&fragment).contains("HYPERLINK"));
+        edit.replace_selection("");
+        assert_eq!(edit.visible_text(), "");
+        assert!(edit.paste_attachment_rtf(&fragment));
+        assert_eq!(edit.visible_text(), visible);
+        let restored = edit.rtf().unwrap();
+        assert!(blankr_core::rtf::has_embedded_objects(&restored));
+        assert!(String::from_utf8_lossy(&restored).contains("file:///C:/Attachments/report.pdf"));
+        edit.undo();
+        assert_eq!(edit.visible_text(), "");
+        edit.undo();
+        assert_eq!(edit.visible_text(), visible);
+
+        let source_editor = TestEdit::new("literal");
+        source_editor.0.select_all();
+        assert!(!source_editor.0.paste_attachment_rtf(&fragment));
+        assert_eq!(source_editor.0.text(), "literal");
+        edit.set_read_only(true);
+        assert!(!edit.paste_attachment_rtf(&fragment));
+        edit.set_read_only(false);
+        assert!(!edit.paste_attachment_rtf(br"{\rtf1\ansi\b Ordinary formatted text}"));
+    }
+
+    #[test]
+    fn attachment_rtf_paste_keeps_theme_link_and_intentional_body_colors() {
+        use blankr_core::theme::{Appearance, Look, TEXT};
+        super::super::use_look(Look { appearance: Appearance::Dark, ..Look::default() });
+        let fixture = TestEdit::new("");
+        let edit = fixture.0;
+        edit.set_markdown_paste(true);
+        edit.insert_note_rtf(br#"{\rtf1\ansi{\colortbl ;\red255\green0\blue0;\red0\green0\blue255;}\cf1 Red body\par\cf2 Blue body\cf0\par {\field{\*\fldinst HYPERLINK "file:///C:/Attachments/report.pdf"}{\fldrslt\ul Report.pdf}}\par End}"#);
+        edit.set_selection(0, edit.len());
+        let fragment = edit.stream_out_rtf((SF_RTF | SFF_SELECTION) as usize).unwrap();
+        edit.replace_selection("");
+        assert!(edit.paste_attachment_rtf(&fragment));
+        let native = edit.text();
+        let assert_color = |label: &str, color| {
+            let native = edit.text();
+            let at = blankr_core::text::utf16_len(&native[..native.find(label).unwrap()]);
+            edit.set_selection(at, 1);
+            let mut format = char_format(CFM_COLOR);
+            send_ref(edit.hwnd, EM_GETCHARFORMAT, SCF_SELECTION as usize, &mut format);
+            assert_eq!(format.Base.crTextColor, colorref(color), "{label}");
+        };
+        assert_color("Report.pdf", TEXT.dark);
+        assert_color("Red body", blankr_core::theme::rgb(0xff0000));
+        assert_color("Blue body", blankr_core::theme::rgb(0x0000ff));
+        assert_color("End", TEXT.dark);
+        edit.undo();
+        assert_eq!(edit.text(), "");
+        edit.redo();
+        assert_eq!(edit.text(), native);
+        assert_color("Report.pdf", TEXT.dark);
+        let saved = blankr_core::rtf::to_automatic_color(&edit.rtf().unwrap(), &[TEXT.light, TEXT.dark]);
+        assert!(String::from_utf8_lossy(&saved).contains("file:///C:/Attachments/report.pdf"));
+        assert!(edit.set_rtf(&blankr_core::rtf::with_default_color(&saved, TEXT.light)));
+        assert_color("Report.pdf", TEXT.light);
+        assert_color("Blue body", blankr_core::theme::rgb(0x0000ff));
+    }
+
+    #[test]
+    fn image_only_notes_and_file_attachment_permissions() {
+        let fixture = TestEdit::new("");
+        let edit = fixture.0;
+        let path = std::env::temp_dir().join(format!("blankr-image-{}.bmp", blankr_core::session::new_id()));
+        std::fs::write(&path, attachments::test_bitmap()).unwrap();
+        assert!(edit.insert_image_file(&path).is_err(), "source editors stay literal");
+        edit.set_markdown_paste(true);
+        edit.set_read_only(true);
+        assert!(edit.insert_image_file(&path).is_err());
+        edit.set_read_only(false);
+        edit.insert_image_file(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(edit.text(), " \n");
+        assert!(!edit.is_empty());
+        assert!(String::from_utf8_lossy(&edit.rtf().unwrap()).contains("\\pict"));
+    }
 
     // A hidden native control: no window activation, clipboard access or message loop.
     struct TestEdit(RichEdit);

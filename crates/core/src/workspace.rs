@@ -23,6 +23,14 @@ pub trait Platform {
     fn is_empty(&self, content: &Self::Content) -> bool;
     /// Whether the note uses anything a .txt file can't hold.
     fn has_formatting(&self, content: &Self::Content) -> bool;
+    /// Lossless rich note format; platforms can use RTFD for embedded attachments.
+    fn rich_text_extension(&self, _content: &Self::Content) -> &'static str {
+        "rtf"
+    }
+    /// Whether saving as ordinary text would discard an attachment.
+    fn has_attachments(&self, _content: &Self::Content) -> bool {
+        false
+    }
     /// Reads a note or source file; fails for anything that is not readable text.
     fn read_document(&self, path: &Path) -> io::Result<Self::Content>;
     /// Writes RTF for `.rtf` paths and plain text otherwise, atomically.
@@ -106,7 +114,7 @@ pub struct Workspace<P: Platform> {
 }
 
 fn is_rich_text(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rtf"))
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rtf") || e.eq_ignore_ascii_case("rtfd"))
 }
 
 /// Removes `.` and `..` so one file reached two ways is recognised as the same file.
@@ -315,10 +323,11 @@ impl<P: Platform> Workspace<P> {
     fn save_tab(&mut self, i: usize) -> bool {
         let platform = &self.platform;
         let tab = &self.tabs[i];
-        if platform.plain_text(&tab.content).trim().is_empty() {
+        if platform.plain_text(&tab.content).trim().is_empty() && !platform.has_attachments(&tab.content) {
             return true;
         }
         let formatted = platform.has_formatting(&tab.content);
+        let rich_extension = platform.rich_text_extension(&tab.content);
         let mut owns = tab.owns_file;
         let target = match &tab.file {
             Some(current) if tab.owns_file => {
@@ -326,9 +335,29 @@ impl<P: Platform> Workspace<P> {
                 // switch it to RTF once it carries formatting.
                 let base = sanitized_file_name(tab.custom_title.as_deref())
                     .unwrap_or_else(|| current.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-                let ext = if formatted || is_rich_text(current) { "rtf" } else { "txt" };
+                let ext = if current.extension().is_some_and(|e| e.eq_ignore_ascii_case("rtfd")) {
+                    "rtfd"
+                } else if formatted || is_rich_text(current) {
+                    rich_extension
+                } else {
+                    "txt"
+                };
                 let directory = current.parent().unwrap_or(Path::new("."));
                 unique_path(directory, &base, ext, Some(current))
+            }
+            // A user-owned text/RTF file cannot hold attachments. Save a lossless
+            // rich copy beside it and retain the original rather than dropping data.
+            Some(current)
+                if platform.has_attachments(&tab.content)
+                    && !current.extension().is_some_and(|e| e.eq_ignore_ascii_case(rich_extension)) =>
+            {
+                owns = true;
+                unique_path(
+                    current.parent().unwrap_or(Path::new(".")),
+                    &current.file_stem().unwrap_or_default().to_string_lossy(),
+                    rich_extension,
+                    None,
+                )
             }
             Some(current) => current.clone(),
             None => {
@@ -336,7 +365,7 @@ impl<P: Platform> Workspace<P> {
                 let base =
                     sanitized_file_name(tab.custom_title.as_deref()).unwrap_or_else(|| platform.timestamp_name());
                 owns = true;
-                unique_path(&desktop, &base, if formatted { "rtf" } else { "txt" }, None)
+                unique_path(&desktop, &base, if formatted { rich_extension } else { "txt" }, None)
             }
         };
         if let Some(current) = &tab.file
@@ -350,6 +379,7 @@ impl<P: Platform> Workspace<P> {
             return false;
         }
         if let Some(old) = &tab.file
+            && tab.owns_file
             && normalized(old) != normalized(&target)
         {
             let _ = std::fs::remove_file(old);
@@ -464,6 +494,12 @@ pub(crate) mod tests {
         fn has_formatting(&self, c: &Content) -> bool {
             c.1
         }
+        fn rich_text_extension(&self, c: &Content) -> &'static str {
+            if c.0.contains('\u{fffc}') { "rtfd" } else { "rtf" }
+        }
+        fn has_attachments(&self, c: &Content) -> bool {
+            c.0.contains('\u{fffc}')
+        }
         fn read_document(&self, path: &Path) -> io::Result<Content> {
             let text = std::fs::read_to_string(path)?;
             Ok(Content(text, is_rich_text(path)))
@@ -554,6 +590,30 @@ pub(crate) mod tests {
         ws.save_all_for_termination().unwrap();
         assert_eq!(read(&env.desktop("My Plan.rtf")), "plain again");
         assert_eq!(std::fs::read_dir(env.root.join("Desktop")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn attachments_promote_notes_to_a_lossless_format_without_removing_user_files() {
+        let env = Env::new("attachment-format");
+        let mut ws = env.open();
+        type_text(&mut ws, "\u{fffc}", true);
+        ws.save_all_for_termination().unwrap();
+        let first = env.desktop("2026-01-02_03-04.rtfd");
+        assert_eq!(ws.active().file.as_deref(), Some(first.as_path()));
+        assert_eq!(read(&first), "\u{fffc}");
+        type_text(&mut ws, "attachment removed", false);
+        ws.save_all_for_termination().unwrap();
+        assert_eq!(ws.active().file.as_deref(), Some(first.as_path()));
+
+        let original = env.file("Original.rtf", "original content");
+        let collision = env.file("Original.rtfd", "another note");
+        ws.open_files(std::slice::from_ref(&original));
+        type_text(&mut ws, "attached \u{fffc}", true);
+        ws.save_all_for_termination().unwrap();
+        assert_eq!(read(&original), "original content");
+        assert_eq!(read(&collision), "another note");
+        assert_eq!(read(&env.root.join("Original 2.rtfd")), "attached \u{fffc}");
+        assert!(ws.active().owns_file);
     }
 
     #[test]

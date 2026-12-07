@@ -31,6 +31,7 @@ pub enum Tool {
     AlignRight,
     Checklist,
     NumberedList,
+    Attach,
     LineNumbers,
     Preview,
     Source,
@@ -160,6 +161,7 @@ impl SidePanel {
             add(divider(), &mut tools);
             add(tool(Checklist), &mut tools);
             add(tool(NumberedList), &mut tools);
+            add(tool(Attach), &mut tools);
             add(divider(), &mut tools);
             add(tool(LineNumbers), &mut tools);
             // SAFETY: a checkbox with no title, wired up below.
@@ -225,6 +227,7 @@ impl SidePanel {
                 AlignRight => ("text.alignright", format.alignment == mac_right, "Align right"),
                 Checklist => ("checklist", format.checklist, "Checklist"),
                 NumberedList => ("list.number", format.numbered, "Numbered list"),
+                Attach => ("paperclip", false, "Attach image or file"),
                 // "#" rather than a list icon, so it isn't mistaken for the numbered list.
                 LineNumbers => (
                     "number",

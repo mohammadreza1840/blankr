@@ -39,7 +39,7 @@ impl DocumentKind {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         // ".bashrc" is a name, not an extension, to both Finder and `Path`.
-        if matches!(ext.as_str(), "txt" | "text" | "rtf") && name != "CMakeLists.txt" {
+        if matches!(ext.as_str(), "txt" | "text" | "rtf" | "rtfd") && name != "CMakeLists.txt" {
             return DocumentKind::Note;
         }
         if MARKDOWN_EXTENSIONS.contains(&ext.as_str()) {
@@ -311,6 +311,10 @@ mod tests {
     fn detects_by_name_and_extension() {
         assert_eq!(detect("/x/a.txt"), DocumentKind::Note);
         assert_eq!(detect("/x/a.RTF"), DocumentKind::Note);
+        assert_eq!(
+            DocumentKind::detect(Some(Path::new("/x/a.RTFD")), "#!/usr/bin/env python3\nprint(1)\n"),
+            DocumentKind::Note,
+        );
         assert_eq!(detect("/x/a.MD"), DocumentKind::Markdown);
         assert_eq!(detect("/x/main.rs"), DocumentKind::Code("rust"));
         assert_eq!(detect("/x/Makefile"), DocumentKind::Code("makefile"));

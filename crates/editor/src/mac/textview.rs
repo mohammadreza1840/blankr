@@ -2,20 +2,25 @@
 //! line-number gutter.
 
 use std::cell::{Cell, OnceCell};
+use std::path::Path;
 
 use blankr_core::theme::NOTE_FONT_SIZE;
 use blankr_core::{DocumentKind, editing, note_paste, text::flatten_line_breaks};
 use blankr_ui::mac::{mtm, ns, rect, toggle_checkbox_at};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSColor, NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSMutableParagraphStyle,
-    NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard, NSPasteboardTypeString, NSScrollView,
-    NSTextAlignment, NSTextContainer, NSTextInputClient, NSTextView, NSView, NSViewBoundsDidChangeNotification,
-    NSViewFrameDidChangeNotification, NSWritingDirection,
+    NSAttributedStringAppKitDocumentFormats, NSAttributedStringAttachmentConveniences, NSColor, NSEvent, NSFont,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSMutableParagraphStyle, NSParagraphStyle,
+    NSParagraphStyleAttributeName, NSPasteboard, NSPasteboardTypeRTFD, NSPasteboardTypeString, NSScrollView,
+    NSTextAlignment, NSTextAttachment, NSTextContainer, NSTextInputClient, NSTextView, NSView,
+    NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification, NSWritingDirection,
 };
-use objc2_foundation::{NSMutableAttributedString, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize};
+use objc2_foundation::{
+    NSAttributedString, NSData, NSFileWrapper, NSMutableAttributedString, NSNotificationCenter, NSPoint, NSRange,
+    NSRect, NSSize,
+};
 
 use super::platform;
 use super::ruler::Ruler;
@@ -69,6 +74,12 @@ define_class!(
                 return;
             }
             let kind = self.ivars().kind.get();
+            if kind == DocumentKind::Note && self.selection_has_attachments() {
+                // Preserve the attachment payload even when checklist conversion or
+                // flattened text copying is enabled for ordinary prose.
+                let _: () = unsafe { msg_send![super(self), copy: sender] };
+                return;
+            }
             let viewer = kind.is_viewer();
             let text = self.string().substringWithRange(selection).to_string();
             let copied = if kind == DocumentKind::Note { editing::checklist_to_markdown(&text) } else { text.clone() };
@@ -84,6 +95,11 @@ define_class!(
         fn cut_selection(&self, sender: Option<&AnyObject>) {
             let selection = self.selectedRange();
             if !self.isEditable() || selection.length == 0 {
+                return;
+            }
+            if self.ivars().kind.get() == DocumentKind::Note && self.selection_has_attachments() {
+                // A cut must retain the embedded data so pasting can move the object.
+                let _: () = unsafe { msg_send![super(self), cut: sender] };
                 return;
             }
             if self.ivars().kind.get() == DocumentKind::Note {
@@ -154,6 +170,7 @@ impl TextView {
         self.ivars().kind.set(kind);
         self.setEditable(editable);
         self.setSelectable(true);
+        self.setImportsGraphics(kind == DocumentKind::Note);
         self.setUsesFindBar(true);
         self.setIncrementalSearchingEnabled(true);
 
@@ -268,9 +285,41 @@ impl TextView {
         pasteboard.setString_forType(&ns(&text), unsafe { NSPasteboardTypeString })
     }
 
+    fn selection_has_attachments(&self) -> bool {
+        let selection = self.selectedRange();
+        // SAFETY: NSTextView owns its current storage and validates its selection.
+        unsafe { self.textStorage() }
+            .is_some_and(|storage| platform::has_attachments(&storage.attributedSubstringFromRange(selection)))
+    }
+
     fn insert_clipboard_text(&self) {
         if !self.isEditable() {
             return;
+        }
+        if self.ivars().kind.get() == DocumentKind::Note {
+            let pasteboard = NSPasteboard::generalPasteboard();
+            // Native copy/cut publishes RTFD for selections containing attachments.
+            // Restore those objects before the clipboard's image or plain-text fallbacks.
+            let rich = unsafe { pasteboard.dataForType(NSPasteboardTypeRTFD) }.and_then(|data| unsafe {
+                NSAttributedString::initWithRTFD_documentAttributes(NSAttributedString::alloc(), &data, None)
+            });
+            if let Some(rich) = rich.filter(|rich| platform::has_attachments(rich)) {
+                let rich = platform::normalized_after_rtf_read(&rich);
+                unsafe {
+                    self.insertText_replacementRange(&rich, self.selectedRange());
+                    self.setTypingAttributes(&markdown_body_attributes());
+                }
+                return;
+            }
+            // The original clipboard image is copied into the note's attachment.
+            if let Some(image) = NSImage::initWithPasteboard(NSImage::alloc(), &pasteboard)
+                && let Some(data) = image.TIFFRepresentation()
+            {
+                let wrapper = NSFileWrapper::initRegularFileWithContents(NSFileWrapper::alloc(), &data);
+                wrapper.setPreferredFilename(Some(&ns("Clipboard image.tiff")));
+                self.insert_attachment(&wrapper, Some(&image));
+                return;
+            }
         }
         // SAFETY: AppKit's pasteboard type constant; a string is valid text to insert.
         unsafe {
@@ -292,6 +341,51 @@ impl TextView {
                 };
                 self.insertText_replacementRange(&text, self.selectedRange());
             }
+        }
+    }
+
+    /// Copies a regular file into the note. Images are displayed at a readable size;
+    /// other files retain AppKit's native attachment icon and filename.
+    pub fn attach_file(&self, path: &Path) -> std::io::Result<()> {
+        if !self.isEditable() || self.ivars().kind.get() != DocumentKind::Note {
+            return Err(std::io::Error::other("attachments are available in notes"));
+        }
+        if !path.is_file() {
+            return Err(std::io::Error::other("choose a regular file"));
+        }
+        let data = NSData::with_bytes(&std::fs::read(path)?);
+        let wrapper = NSFileWrapper::initRegularFileWithContents(NSFileWrapper::alloc(), &data);
+        wrapper.setPreferredFilename(Some(&ns(&path.file_name().unwrap_or_default().to_string_lossy())));
+        let image = NSImage::initWithData(NSImage::alloc(), &data);
+        self.insert_attachment(&wrapper, image.as_deref());
+        Ok(())
+    }
+
+    fn insert_attachment(&self, wrapper: &NSFileWrapper, image: Option<&NSImage>) {
+        let attachment = NSTextAttachment::initWithFileWrapper(NSTextAttachment::alloc(), Some(wrapper));
+        if let Some(image) = image {
+            let size = image.size();
+            if size.width > 0.0 && size.height > 0.0 {
+                let width = (self.frame().size.width - self.textContainerInset().width * 2.0).clamp(120.0, 480.0);
+                let scale = (width / size.width).min(420.0 / size.height).min(1.0);
+                attachment.setImage(Some(image));
+                attachment.setBounds(rect(0.0, 0.0, size.width * scale, size.height * scale));
+            }
+        }
+        let pasted =
+            NSMutableAttributedString::from_attributed_nsstring(&platform::attributed("", &markdown_body_attributes()));
+        let selection = self.selectedRange();
+        if selection.location > 0
+            && self.string().substringWithRange(NSRange::new(selection.location - 1, 1)).to_string() != "\n"
+        {
+            pasted.appendAttributedString(&platform::attributed("\n", &markdown_body_attributes()));
+        }
+        pasted.appendAttributedString(&NSAttributedString::attributedStringWithAttachment(&attachment));
+        pasted.appendAttributedString(&platform::attributed("\n", &markdown_body_attributes()));
+        // Standard NSTextView insertion notifies autosave and is a single undo operation.
+        unsafe {
+            self.insertText_replacementRange(&pasted, selection);
+            self.setTypingAttributes(&markdown_body_attributes());
         }
     }
 
