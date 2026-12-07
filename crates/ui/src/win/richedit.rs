@@ -7,6 +7,9 @@ use std::sync::Once;
 use blankr_core::editing::{Edit, toggled_box};
 use blankr_core::theme::Rgba;
 use windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT};
+use windows::Win32::Globalization::{
+    C2_LEFTTORIGHT, C2_RIGHTTOLEFT, CT_CTYPE2, GetStringTypeW, SCRIPT_CONTROL, SCRIPT_ITEM, SCRIPT_STATE, ScriptItemize,
+};
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::UI::Controls::RichEdit::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_INSERT, VK_OEM_PLUS};
@@ -86,6 +89,88 @@ fn normalized(units: &[u16]) -> Vec<u16> {
         out.push(if matches!(unit, 0x0D | 0x0B) { 0x0A } else { unit });
     }
     out
+}
+
+/// Native bidi classes, rather than script ranges: punctuation and digits are not strong.
+fn paragraph_is_rtl(units: &[u16]) -> bool {
+    if units.is_empty() {
+        return false;
+    }
+    let mut classes = vec![0u16; units.len()];
+    // SAFETY: the output has one slot for every input UTF-16 code unit.
+    if unsafe { GetStringTypeW(CT_CTYPE2, units, classes.as_mut_ptr()) }.is_err() {
+        return false;
+    }
+    let mut at = 0;
+    while at < units.len() {
+        let direction = if (0xD800..=0xDBFF).contains(&units[at])
+            && units.get(at + 1).is_some_and(|unit| (0xDC00..=0xDFFF).contains(unit))
+        {
+            // NLS classifies surrogate halves as LTR, even for emoji. Uniscribe
+            // understands the scalar and distinguishes strong letters from neutrals/digits.
+            let direction = supplementary_direction([units[at], units[at + 1]]);
+            at += 1;
+            direction
+        } else if (0xD800..=0xDFFF).contains(&units[at]) {
+            None
+        } else {
+            match u32::from(classes[at]) {
+                C2_LEFTTORIGHT => Some(false),
+                C2_RIGHTTOLEFT => Some(true),
+                _ => None,
+            }
+        };
+        if let Some(rtl) = direction {
+            return rtl;
+        }
+        at += 1;
+    }
+    false
+}
+
+fn supplementary_direction(pair: [u16; 2]) -> Option<bool> {
+    // Probe opposite contexts with native Unicode bidi resolution. A strong scalar
+    // takes the following space with it; numbers do not, and supported marks/neutrals
+    // follow the preceding context. Checking the scalar's parity also excludes AN digits.
+    // As with NLS, the Unicode data and script coverage come from the installed Windows.
+    for (rtl, before, after, base) in [(false, 0x05D0, 0x0041, 1), (true, 0x0041, 0x05D0, 0)] {
+        let probe = [before, pair[0], pair[1], 0x0020, after];
+        let control = SCRIPT_CONTROL::default();
+        let state = SCRIPT_STATE { _bitfield: base };
+        let mut items = [SCRIPT_ITEM::default(); 6];
+        let mut count = 0;
+        // SAFETY: all buffers are valid; at most five runs plus the terminal item fit.
+        unsafe { ScriptItemize(&probe, Some(&control), Some(&state), &mut items, &mut count).ok()? };
+        let parity = |at| {
+            items[..count as usize]
+                .iter()
+                .rev()
+                .find(|item| item.iCharPos <= at)
+                .map(|item| item.a.s._bitfield & 1 != 0)
+        };
+        if parity(1) == Some(rtl) && parity(3) == Some(rtl) {
+            return Some(rtl);
+        }
+    }
+    None
+}
+
+/// Inclusive changed positions expand to whole logical paragraphs. A soft line break
+/// (VT) and visual wrapping do not start a paragraph; an ending CR leaves a blank one.
+fn direction_paragraphs(units: &[u16], start: usize, end: usize) -> Vec<(usize, usize)> {
+    let (start, end) = (start.min(end).min(units.len()), start.max(end).min(units.len()));
+    let is_break = |unit: &u16| matches!(*unit, 0x0D | 0x0A | 0x2029);
+    let mut at = units[..start].iter().rposition(is_break).map_or(0, |at| at + 1);
+    let mut paragraphs = Vec::new();
+    loop {
+        let stop = units[at..].iter().position(is_break).map_or(units.len(), |offset| at + offset);
+        paragraphs.push((at, stop));
+        if stop > end || stop == units.len() {
+            break;
+        }
+        at = stop + 1;
+    }
+    paragraphs
 }
 
 struct Reading<'a> {
@@ -199,6 +284,11 @@ impl RichEdit {
     }
 
     pub fn utf16(&self) -> Vec<u16> {
+        normalized(&self.raw_utf16())
+    }
+
+    // Keep paragraph CRs distinct from soft line breaks when inspecting native formatting.
+    fn raw_utf16(&self) -> Vec<u16> {
         let mut buffer = vec![0u16; self.len() + 1];
         let mut how = GETTEXTEX {
             cb: (buffer.len() * 2) as u32,
@@ -209,7 +299,7 @@ impl RichEdit {
         };
         let copied = send(self.hwnd, EM_GETTEXTEX, std::ptr::from_mut(&mut how) as usize, buffer.as_mut_ptr() as isize);
         buffer.truncate(copied.max(0) as usize);
-        normalized(&buffer)
+        buffer
     }
 
     pub fn text(&self) -> String {
@@ -601,6 +691,73 @@ impl RichEdit {
         }
     }
 
+    /// Uses the first strong native Unicode bidi class in each affected paragraph.
+    /// `start..=end` is the changed UTF-16 range, including a deletion's insertion point.
+    /// Left/right alignment follows direction; explicit Center/Justify remains unchanged.
+    pub fn set_auto_direction(&self, start: usize, end: usize) {
+        // PFE_RTLPARA is the high word of PFM_RTLPARA (not exported by windows-rs).
+        const PFE_RTLPARA: u16 = (PFM_RTLPARA.0 >> 16) as u16;
+        let Some(document) = self.document() else { return };
+        let units = self.raw_utf16();
+        let mut changes = Vec::new();
+        for (at, stop) in direction_paragraphs(&units, start, end) {
+            let rtl = paragraph_is_rtl(&units[at..stop]);
+            // Inspect an independent insertion-point range, without moving the user's caret.
+            // SAFETY: all positions are inside this control's unchanged UTF-16 text.
+            let current = unsafe {
+                (|| {
+                    let para = document.Range(at as i32, at as i32)?.GetPara()?.cast::<ITextPara2>()?;
+                    let (mut effects, mut mask) = (0, 0);
+                    para.GetEffects(&mut effects, &mut mask)?;
+                    Ok::<_, windows::core::Error>((effects, mask, para.GetAlignment()?))
+                })()
+            };
+            let Ok((effects, mask, alignment)) = current else { continue };
+            // Preserve Center, Justify and any document-specific alignment. Only the
+            // ordinary Left/Right choices serve as the automatic paragraph edge.
+            let automatic = alignment == tomAlignLeft.0 || alignment == tomAlignRight.0;
+            let wanted = if rtl { tomAlignRight.0 } else { tomAlignLeft.0 };
+            let alignment = (automatic && alignment != wanted).then_some(if rtl { PFA_RIGHT } else { PFA_LEFT });
+            if mask & tomParaEffectRTL.0 == 0 || (effects & tomParaEffectRTL.0 != 0) != rtl || alignment.is_some() {
+                changes.push((at, rtl, alignment));
+            }
+        }
+        if changes.is_empty() {
+            return;
+        }
+
+        let mut saved = CHARRANGE::default();
+        send_ref(self.hwnd, EM_EXGETSEL, 0, &mut saved);
+        // CHARRANGE sorts its endpoints. TOM also remembers which end is active.
+        // SAFETY: queries on this control's own selection.
+        let selection = unsafe { document.GetSelection().ok() };
+        let flags = selection.as_ref().and_then(|selection| unsafe { selection.GetFlags().ok() });
+        let mut scroll = POINT::default();
+        send_ref(self.hwnd, EM_GETSCROLLPOS, 0, &mut scroll);
+        let modified = send(self.hwnd, windows::Win32::UI::Controls::EM_GETMODIFY, 0, 0);
+        self.quietly(|| {
+            for (at, rtl, alignment) in changes {
+                self.set_selection(at, 0);
+                let mut paragraph = PARAFORMAT2::default();
+                paragraph.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+                paragraph.Base.dwMask = PFM_RTLPARA;
+                paragraph.Base.Anonymous.wEffects = if rtl { PFE_RTLPARA } else { 0 };
+                if let Some(alignment) = alignment {
+                    paragraph.Base.dwMask |= PFM_ALIGNMENT;
+                    paragraph.Base.wAlignment = alignment;
+                }
+                send_ref(self.hwnd, EM_SETPARAFORMAT, 0, &mut paragraph);
+            }
+            send_ref(self.hwnd, EM_EXSETSEL, 0, &mut saved);
+            if let (Some(selection), Some(flags)) = (&selection, flags) {
+                // SAFETY: restore the native active end and other selection flags after its bounds.
+                let _ = unsafe { selection.SetFlags(flags) };
+            }
+            send(self.hwnd, windows::Win32::UI::Controls::EM_SETMODIFY, modified as usize, 0);
+            send_ref(self.hwnd, EM_SETSCROLLPOS, 0, &mut scroll);
+        });
+    }
+
     pub fn set_alignment(&self, alignment: super::Align) {
         let mut paragraph = PARAFORMAT2::default();
         paragraph.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
@@ -637,5 +794,226 @@ impl RichEdit {
         let options = send(self.hwnd, EM_GETLANGOPTIONS, 0, 0) as u32;
         let wanted = if on { options | IMF_SPELLCHECKING } else { options & !IMF_SPELLCHECKING };
         send(self.hwnd, EM_SETLANGOPTIONS, 0, wanted as isize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Controls::{EM_GETMODIFY, EM_SETMODIFY};
+
+    // A hidden native control: no window activation, clipboard access or message loop.
+    struct TestEdit(RichEdit);
+
+    impl TestEdit {
+        fn new(text: &str) -> Self {
+            // SAFETY: each test initializes COM and owns its hidden control on this thread.
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+            load();
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("RICHEDIT50W"),
+                    w!(""),
+                    WS_POPUP
+                        | WS_VSCROLL
+                        | WS_HSCROLL
+                        | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL) as u32),
+                    0,
+                    0,
+                    240,
+                    120,
+                    None,
+                    None,
+                    Some(window::instance()),
+                    None,
+                )
+                .unwrap()
+            };
+            let edit = RichEdit { hwnd };
+            edit.set_text(text);
+            Self(edit)
+        }
+
+        fn paragraph(&self, at: usize) -> (bool, PARAFORMAT_ALIGNMENT) {
+            self.0.set_selection(at, 0);
+            let mut paragraph = PARAFORMAT2::default();
+            paragraph.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+            send_ref(self.0.hwnd, EM_GETPARAFORMAT, 0, &mut paragraph);
+            assert_ne!(paragraph.Base.dwMask.0 & PFM_RTLPARA.0, 0);
+            // SAFETY: EM_GETPARAFORMAT populated this member of the union.
+            (unsafe { paragraph.Base.Anonymous.wEffects } & 1 != 0, paragraph.Base.wAlignment)
+        }
+    }
+
+    impl Drop for TestEdit {
+        fn drop(&mut self) {
+            // SAFETY: the window and COM apartment belong to this thread.
+            unsafe {
+                DestroyWindow(self.0.hwnd).unwrap();
+                CoUninitialize();
+            }
+        }
+    }
+
+    #[test]
+    fn native_first_strong_direction() {
+        let arabic: Vec<u16> = "س".encode_utf16().collect();
+        let mut class = 0;
+        // Verify that Windows maps Arabic AL to its strong RTL class, just like Hebrew R.
+        unsafe { GetStringTypeW(CT_CTYPE2, &arabic, &mut class).unwrap() };
+        assert_eq!(u32::from(class), C2_RIGHTTOLEFT);
+        for (text, rtl) in [
+            ("", false),
+            (" 123 ۱۲۳ !?", false),
+            ("English فارسی", false),
+            ("فارسی English", true),
+            ("العربية", true),
+            ("עברית", true),
+            ("!? ۱۲۳ فارسی", true),
+            ("\u{200f}English", true),
+            ("\u{200e}فارسی", false),
+            ("\u{301}فارسی", true),
+            ("😀 فارسی", true),
+            ("😀 English", false),
+            ("\u{1d400} فارسی", false),   // supplementary L
+            ("\u{1e900} English", true),  // Adlam R
+            ("\u{1ee00} English", true),  // Arabic mathematical AL
+            ("\u{1d7ce} فارسی", true),    // supplementary EN
+            ("\u{10d30} English", false), // supplementary AN
+        ] {
+            assert_eq!(paragraph_is_rtl(&text.encode_utf16().collect::<Vec<_>>()), rtl, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn inclusive_utf16_paragraph_ranges() {
+        let units: Vec<u16> = "😀a\rب\u{b}c\r".encode_utf16().collect();
+        assert_eq!(direction_paragraphs(&units, 1, 1), [(0, 3)]);
+        assert_eq!(direction_paragraphs(&units, 3, 3), [(0, 3), (4, 7)]);
+        assert_eq!(direction_paragraphs(&units, 5, 5), [(4, 7)]);
+        assert_eq!(direction_paragraphs(&units, 7, 7), [(4, 7), (8, 8)]);
+        assert_eq!(direction_paragraphs(&units, usize::MAX, usize::MAX), [(8, 8)]);
+        assert_eq!(direction_paragraphs(&[], 0, 0), [(0, 0)]);
+    }
+
+    #[test]
+    fn native_paragraph_edges_center_and_trailing_blank() {
+        let fixture = TestEdit::new("فارسی\nEnglish\nעברית\n");
+        let edit = fixture.0;
+        edit.set_selection(14, 0);
+        edit.set_alignment(super::super::Align::Center);
+        let before = edit.raw_utf16();
+        edit.set_auto_direction(0, 1);
+        assert_eq!(fixture.paragraph(0), (true, PFA_RIGHT));
+        assert_eq!(fixture.paragraph(6), (false, PFA_LEFT));
+        assert_eq!(fixture.paragraph(14), (false, PFA_CENTER));
+        edit.set_auto_direction(0, edit.len());
+        assert_eq!(fixture.paragraph(14), (true, PFA_CENTER));
+        assert_eq!(fixture.paragraph(edit.len()), (false, PFA_LEFT));
+        assert_eq!(edit.raw_utf16(), before);
+
+        // A newline inherits RTL from the original paragraph; normalize its empty successor too.
+        edit.set_text("فارسی");
+        edit.set_auto_direction(0, edit.len());
+        edit.set_selection(edit.len(), 0);
+        edit.insert("\n");
+        let newline = edit.len() - 1;
+        edit.set_auto_direction(newline, newline);
+        assert_eq!(fixture.paragraph(0), (true, PFA_RIGHT));
+        assert_eq!(fixture.paragraph(edit.len()), (false, PFA_LEFT));
+
+        // A split can move the first strong character into the second paragraph.
+        edit.set_text("فارسی");
+        edit.set_auto_direction(0, edit.len());
+        edit.set_selection(0, 0);
+        edit.insert("\n");
+        edit.set_auto_direction(0, 0);
+        assert_eq!(fixture.paragraph(0), (false, PFA_LEFT));
+        assert_eq!(fixture.paragraph(1), (true, PFA_RIGHT));
+    }
+
+    #[test]
+    fn native_paste_span_soft_break_and_justification() {
+        let fixture = TestEdit::new("English\nفارسی\nEnglish");
+        let edit = fixture.0;
+        edit.set_selection(8, 0);
+        edit.insert("עברית\nEnglish\n");
+        edit.set_auto_direction(8, 21);
+        assert_eq!(fixture.paragraph(0), (false, PFA_LEFT));
+        assert_eq!(fixture.paragraph(8), (true, PFA_RIGHT));
+        assert_eq!(fixture.paragraph(14), (false, PFA_LEFT));
+        assert_eq!(fixture.paragraph(22), (true, PFA_RIGHT));
+        assert_eq!(fixture.paragraph(28), (false, PFA_LEFT));
+
+        edit.set_text("English\u{b}فارسی\nفارسی");
+        edit.set_auto_direction(8, edit.len());
+        assert_eq!(fixture.paragraph(8), (false, PFA_LEFT));
+        assert_eq!(fixture.paragraph(edit.len()), (true, PFA_RIGHT));
+        let mut paragraph = PARAFORMAT2::default();
+        paragraph.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+        paragraph.Base.dwMask = PFM_ALIGNMENT;
+        paragraph.Base.wAlignment = PFA_JUSTIFY;
+        send_ref(edit.hwnd, EM_SETPARAFORMAT, 0, &mut paragraph);
+        edit.set_auto_direction(edit.len(), edit.len());
+        assert_eq!(fixture.paragraph(edit.len()), (true, PFA_JUSTIFY));
+    }
+
+    #[test]
+    fn native_direction_preserves_selection_viewport_modified_and_undo() {
+        let fixture = TestEdit::new(&"English\n".repeat(60));
+        let edit = fixture.0;
+        edit.set_selection(0, 0);
+        edit.insert("فارسی");
+        let before = edit.raw_utf16();
+        edit.set_selection(2, 16);
+        let document = edit.document().unwrap();
+        // SAFETY: selection flags on this hidden control's own document.
+        let selection = unsafe { document.GetSelection().unwrap() };
+        let flags = unsafe { selection.GetFlags().unwrap() } | tomSelStartActive.0;
+        unsafe { selection.SetFlags(flags).unwrap() };
+        let mut scroll = POINT { x: 0, y: 240 };
+        send_ref(edit.hwnd, EM_SETSCROLLPOS, 0, &mut scroll);
+        send_ref(edit.hwnd, EM_GETSCROLLPOS, 0, &mut scroll);
+        send(edit.hwnd, EM_SETMODIFY, 0, 0);
+        edit.set_auto_direction(0, 4);
+        assert_eq!(edit.selection(), (2, 16));
+        assert_eq!(unsafe { selection.GetFlags().unwrap() }, flags);
+        let mut after_scroll = POINT::default();
+        send_ref(edit.hwnd, EM_GETSCROLLPOS, 0, &mut after_scroll);
+        assert_eq!((after_scroll.x, after_scroll.y), (scroll.x, scroll.y));
+        assert_eq!(send(edit.hwnd, EM_GETMODIFY, 0, 0), 0);
+        assert_eq!(edit.raw_utf16(), before);
+        assert!(edit.can_undo());
+        edit.undo();
+        assert_eq!(edit.text(), "English\n".repeat(60));
+        edit.redo();
+        assert_eq!(edit.raw_utf16(), before);
+        send(edit.hwnd, EM_SETMODIFY, 1, 0);
+        edit.set_read_only(true);
+        edit.set_auto_direction(0, edit.len());
+        assert!(edit.read_only());
+        assert_ne!(send(edit.hwnd, EM_GETMODIFY, 0, 0), 0);
+        assert_eq!(fixture.paragraph(0), (true, PFA_RIGHT));
+
+        // An already-correct paragraph must not change selection or format at all.
+        let selections = std::rc::Rc::new(std::cell::Cell::new(0));
+        let formats = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (seen_selections, seen_formats) = (selections.clone(), formats.clone());
+        subclass(
+            edit.hwnd,
+            Box::new(move |_, message, _, _| {
+                if message == EM_EXSETSEL {
+                    seen_selections.set(seen_selections.get() + 1);
+                }
+                if message == EM_SETPARAFORMAT {
+                    seen_formats.set(seen_formats.get() + 1);
+                }
+                None
+            }),
+        );
+        edit.set_auto_direction(0, edit.len());
+        assert_eq!((selections.get(), formats.get()), (0, 0));
     }
 }

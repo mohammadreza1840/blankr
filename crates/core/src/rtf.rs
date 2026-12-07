@@ -95,6 +95,13 @@ fn is_destination(word: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alignment {
+    Left,
+    Right,
+    Other,
+}
+
 #[derive(Clone, Copy)]
 struct State {
     bold: bool,
@@ -102,12 +109,13 @@ struct State {
     underline: bool,
     strike: bool,
     half_points: i32,
-    aligned: bool,
+    alignment: Alignment,
+    right_to_left: bool,
     hidden: bool,
 }
 
 /// Whether any of the text is bold, italic, underlined, struck through, resized, moved
-/// from the left edge, or there is a picture.
+/// from its natural edge, or there is a picture.
 pub fn has_formatting(rtf: &[u8], note_points: f64) -> bool {
     let normal = (note_points * 2.0).round() as i32;
     let mut state = State {
@@ -116,12 +124,15 @@ pub fn has_formatting(rtf: &[u8], note_points: f64) -> bool {
         underline: false,
         strike: false,
         half_points: normal,
-        aligned: false,
+        alignment: Alignment::Left,
+        right_to_left: false,
         hidden: false,
     };
     let mut stack = Vec::new();
     let formatted = |s: &State| {
-        !s.hidden && (s.bold || s.italic || s.underline || s.strike || s.aligned || s.half_points != normal)
+        let natural = if s.right_to_left { Alignment::Right } else { Alignment::Left };
+        !s.hidden
+            && (s.bold || s.italic || s.underline || s.strike || s.alignment != natural || s.half_points != normal)
     };
     for (token, _) in Tokens::new(rtf) {
         match token {
@@ -148,8 +159,15 @@ pub fn has_formatting(rtf: &[u8], note_points: f64) -> bool {
                     w if w.starts_with("ul") => state.underline = on,
                     "strike" | "striked" => state.strike = on,
                     "fs" => state.half_points = number.unwrap_or(24),
-                    "qc" | "qr" | "qj" => state.aligned = true,
-                    "ql" | "pard" => state.aligned = false,
+                    "qc" | "qj" => state.alignment = Alignment::Other,
+                    "qr" => state.alignment = Alignment::Right,
+                    "ql" => state.alignment = Alignment::Left,
+                    "rtlpar" => state.right_to_left = true,
+                    "ltrpar" => state.right_to_left = false,
+                    "pard" => {
+                        state.alignment = Alignment::Left;
+                        state.right_to_left = false;
+                    }
                     "plain" => {
                         state = State {
                             bold: false,
@@ -312,6 +330,15 @@ mod tests {
              {{\\*\\generator Riched20 10.0}}\\viewkind4\\uc1 \r\n\\pard\\f0\\fs22 {body}\\par\r\n}}\r\n"
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn natural_rtl_alignment_keeps_notes_plain() {
+        assert!(!has_formatting(&doc("\\rtlpar\\qr \\u1587?\\u1604?\\u1575?\\u1605?"), 11.0));
+        assert!(!has_formatting(&doc("\\qr\\rtlpar \\u1587?\\par\\pard English"), 11.0));
+        assert!(has_formatting(&doc("\\rtlpar\\qc \\u1587?"), 11.0));
+        assert!(has_formatting(&doc("\\rtlpar\\qr\\b \\u1587?"), 11.0));
+        assert!(has_formatting(&doc("\\rtlpar\\qr \\u1587?\\par\\pard\\qr English"), 11.0));
     }
 
     #[test]

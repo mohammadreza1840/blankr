@@ -105,6 +105,17 @@ fn dropped_files(drop: HDROP) -> Vec<PathBuf> {
     paths
 }
 
+/// The changed span in the new text, including a zero-width span for deletions.
+fn changed_text_range(previous: &[u16], current: &[u16]) -> Option<(usize, usize)> {
+    if previous == current {
+        return None;
+    }
+    let start = previous.iter().zip(current).take_while(|(a, b)| a == b).count();
+    let unchanged_end =
+        previous[start..].iter().rev().zip(current[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+    Some((start, current.len() - unchanged_end))
+}
+
 pub struct App {
     prefs: Prefs,
     window: HWND,
@@ -118,6 +129,8 @@ pub struct App {
     preview: Preview,
     gutter: Gutter,
     text: RichEdit,
+    /// The last note text, to recheck direction only in paragraphs touched by an edit.
+    direction_text: RefCell<Vec<u16>>,
     find: Find,
     workspace: RefCell<Workspace<WinPlatform>>,
     zoom: Cell<Zoom>,
@@ -162,6 +175,7 @@ impl App {
             preview,
             gutter,
             text,
+            direction_text: RefCell::default(),
             find: Find::default(),
             workspace: RefCell::new(workspace),
             zoom: Cell::new(zoom),
@@ -795,6 +809,13 @@ impl App {
         self.update_preview();
         self.load_text(kind, &content);
         self.configure_text();
+        if !kind.is_viewer() {
+            let units = self.text.utf16();
+            self.text.set_auto_direction(0, units.len());
+            *self.direction_text.borrow_mut() = units;
+        } else {
+            self.direction_text.borrow_mut().clear();
+        }
         self.text.set_selection(0, 0);
         // Undo history belongs to the text that was just swapped out.
         self.text.empty_undo();
@@ -885,6 +906,14 @@ impl App {
             let first = workspace.mark_edited();
             (first, workspace.active().kind.is_viewer())
         };
+        if !viewer {
+            let units = self.text.utf16();
+            let changed = changed_text_range(&self.direction_text.borrow(), &units);
+            *self.direction_text.borrow_mut() = units;
+            if let Some((start, end)) = changed {
+                self.text.set_auto_direction(start, end);
+            }
+        }
         self.gutter.text_changed();
         if self.line_numbers.get() {
             // The gutter widens as the line count gains digits.
@@ -1347,6 +1376,33 @@ impl App {
         let app = self.scale();
         self.change_zoom(|zoom, _| *zoom = Zoom::new(zoom.ui_scale, factor / app));
         self.preview.set_zoom(self.reading_scale());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_text_range;
+
+    fn changed(before: &str, after: &str) -> Option<(usize, usize)> {
+        changed_text_range(&before.encode_utf16().collect::<Vec<_>>(), &after.encode_utf16().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn direction_rechecks_all_pasted_paragraphs() {
+        let pasted = "سلام\nEnglish\nفارسی";
+        assert_eq!(
+            changed("before\nafter", &format!("before\n{pasted}after")),
+            Some((7, 7 + pasted.encode_utf16().count()))
+        );
+        assert_eq!(changed("same", "same"), None);
+    }
+
+    #[test]
+    fn direction_rechecks_deletions_and_trailing_empty_lines() {
+        assert_eq!(changed("سلام\nEnglish", "سلامEnglish"), Some((4, 4)));
+        assert_eq!(changed("سلام", ""), Some((0, 0)));
+        assert_eq!(changed("سلام", "سلام\n"), Some((4, 5)));
+        assert_eq!(changed("😀سلام", "😀Hello"), Some((2, 7)));
     }
 }
 
