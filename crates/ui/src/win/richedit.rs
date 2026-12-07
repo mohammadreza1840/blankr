@@ -56,6 +56,9 @@ pub struct Format {
     pub underline: bool,
     /// In points.
     pub size: f64,
+    /// A multiple of single line spacing.
+    pub line_spacing: f64,
+    pub mixed_line_spacing: bool,
     pub alignment: super::Align,
 }
 
@@ -244,7 +247,7 @@ impl RichEdit {
                         return Some(LRESULT(0));
                     }
                     // The control's own formatting shortcuts, which these apps don't offer.
-                    let formatting = [b'E', b'R', b'L', b'J', b'1', b'2', b'5'];
+                    let formatting = *b"ERLJ125";
                     if held.control
                         && !held.alt
                         && (formatting.iter().any(|&f| u32::from(f) == key) || key == u32::from(VK_OEM_PLUS.0))
@@ -654,6 +657,13 @@ impl RichEdit {
             italic: effects & CFM_ITALIC.0 != 0,
             underline: effects & CFM_UNDERLINE.0 != 0,
             size: f64::from(chars.Base.yHeight) / 20.0,
+            line_spacing: match paragraph.bLineSpacingRule {
+                1 => 1.5,
+                2 => 2.0,
+                5 => f64::from(paragraph.dyLineSpacing) / 20.0,
+                _ => 1.0,
+            },
+            mixed_line_spacing: (paragraph.Base.dwMask & PFM_LINESPACING).0 == 0,
             alignment: match paragraph.Base.wAlignment {
                 PFA_CENTER => super::Align::Center,
                 PFA_RIGHT => super::Align::Right,
@@ -756,6 +766,21 @@ impl RichEdit {
             send(self.hwnd, windows::Win32::UI::Controls::EM_SETMODIFY, modified as usize, 0);
             send_ref(self.hwnd, EM_SETSCROLLPOS, 0, &mut scroll);
         });
+    }
+
+    /// Changes the selected paragraphs' line spacing in tenths, from single to triple.
+    /// Mixed selections use the first paragraph's spacing as their starting point.
+    pub fn grow_line_spacing(&self, steps: i32) {
+        if steps == 0 {
+            return;
+        }
+        let multiple = (self.format().line_spacing + f64::from(steps) / 10.0).clamp(1.0, 3.0);
+        let mut paragraph = PARAFORMAT2::default();
+        paragraph.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+        paragraph.Base.dwMask = PFM_LINESPACING;
+        paragraph.bLineSpacingRule = 5;
+        paragraph.dyLineSpacing = (multiple * 20.0).round() as i32;
+        send_ref(self.hwnd, EM_SETPARAFORMAT, 0, &mut paragraph);
     }
 
     pub fn set_alignment(&self, alignment: super::Align) {
@@ -958,6 +983,102 @@ mod tests {
         send_ref(edit.hwnd, EM_SETPARAFORMAT, 0, &mut paragraph);
         edit.set_auto_direction(edit.len(), edit.len());
         assert_eq!(fixture.paragraph(edit.len()), (true, PFA_JUSTIFY));
+    }
+
+    #[test]
+    fn native_line_spacing_rules_steps_and_bounds() {
+        let fixture = TestEdit::new("English");
+        let edit = fixture.0;
+        for (rule, spacing, expected) in
+            [(0, 0, 1.0), (1, 0, 1.5), (2, 0, 2.0), (3, 240, 1.0), (4, 240, 1.0), (5, 30, 1.5)]
+        {
+            let mut paragraph = PARAFORMAT2::default();
+            paragraph.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+            paragraph.Base.dwMask = PFM_LINESPACING;
+            paragraph.bLineSpacingRule = rule;
+            paragraph.dyLineSpacing = spacing;
+            send_ref(edit.hwnd, EM_SETPARAFORMAT, 0, &mut paragraph);
+            assert_eq!(edit.format().line_spacing, expected, "rule {rule}");
+        }
+        edit.grow_line_spacing(1);
+        assert_eq!(edit.format().line_spacing, 1.6);
+        edit.grow_line_spacing(-1);
+        assert_eq!(edit.format().line_spacing, 1.5);
+        edit.grow_line_spacing(20);
+        assert_eq!(edit.format().line_spacing, 3.0);
+        edit.grow_line_spacing(-30);
+        assert_eq!(edit.format().line_spacing, 1.0);
+        edit.empty_undo();
+        edit.grow_line_spacing(0);
+        assert_eq!(edit.format().line_spacing, 1.0);
+        assert!(!edit.can_undo());
+    }
+
+    #[test]
+    fn native_line_spacing_mixed_selection() {
+        let fixture = TestEdit::new("first\nsecond");
+        let edit = fixture.0;
+        for (first, second, steps, expected) in [(1.0, 2.0, -1, 1.0), (3.0, 1.0, 1, 3.0)] {
+            edit.set_selection(0, 0);
+            edit.grow_line_spacing(((first - edit.format().line_spacing) * 10.0_f64).round() as i32);
+            edit.set_selection(6, 0);
+            edit.grow_line_spacing(((second - edit.format().line_spacing) * 10.0_f64).round() as i32);
+            edit.select_all();
+            assert!(edit.format().mixed_line_spacing);
+            assert_eq!(edit.format().line_spacing, first);
+            edit.grow_line_spacing(steps);
+            assert!(!edit.format().mixed_line_spacing);
+            assert_eq!(edit.format().line_spacing, expected);
+            edit.set_selection(6, 0);
+            assert_eq!(edit.format().line_spacing, expected);
+        }
+    }
+
+    #[test]
+    fn native_line_spacing_selected_paragraphs_and_undo() {
+        let fixture = TestEdit::new("فارسی\nEnglish\nlast");
+        let edit = fixture.0;
+        edit.select_all();
+        let mut paragraph = PARAFORMAT2::default();
+        paragraph.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+        paragraph.Base.dwMask = PFM_STARTINDENT | PFM_SPACEBEFORE | PFM_SPACEAFTER;
+        paragraph.Base.dxStartIndent = 240;
+        paragraph.dySpaceBefore = 120;
+        paragraph.dySpaceAfter = 160;
+        send_ref(edit.hwnd, EM_SETPARAFORMAT, 0, &mut paragraph);
+        edit.set_auto_direction(0, edit.len());
+        edit.set_selection(6, 0);
+        edit.set_alignment(super::super::Align::Center);
+        edit.set_selection(1, 7);
+        edit.empty_undo();
+        let before = edit.rtf().unwrap();
+        edit.grow_line_spacing(5);
+        assert_eq!(edit.selection(), (1, 7));
+        assert!(edit.can_undo());
+        let after = edit.rtf().unwrap();
+        for (at, rtl, alignment, spacing) in
+            [(0, true, PFA_RIGHT, 1.5), (6, false, PFA_CENTER, 1.5), (14, false, PFA_LEFT, 1.0)]
+        {
+            assert_eq!(fixture.paragraph(at), (rtl, alignment));
+            assert_eq!(edit.format().line_spacing, spacing);
+            send_ref(edit.hwnd, EM_GETPARAFORMAT, 0, &mut paragraph);
+            let (indent, before, after) =
+                (paragraph.Base.dxStartIndent, paragraph.dySpaceBefore, paragraph.dySpaceAfter);
+            assert_eq!((indent, before, after), (240, 120, 160));
+        }
+        edit.undo();
+        assert_eq!(edit.rtf().unwrap(), before);
+        edit.redo();
+        assert_eq!(edit.rtf().unwrap(), after);
+        assert_eq!(edit.text(), "فارسی\nEnglish\nlast");
+
+        // A caret changes just its containing paragraph.
+        edit.set_selection(14, 0);
+        edit.grow_line_spacing(1);
+        assert_eq!(edit.selection(), (14, 0));
+        assert_eq!(edit.format().line_spacing, 1.1);
+        edit.set_selection(6, 0);
+        assert_eq!(edit.format().line_spacing, 1.5);
     }
 
     #[test]

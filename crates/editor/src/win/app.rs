@@ -617,13 +617,13 @@ impl App {
         self.zoom.get().app_scale(1.0)
     }
 
-    /// Markdown and code text also carries its own reading zoom.
+    /// The editor text carries its own reading zoom in every document mode.
     fn reading_scale(&self) -> f64 {
         self.scale() * self.zoom.get().reading
     }
 
     fn text_scale(&self) -> f64 {
-        if self.kind().is_viewer() { self.reading_scale() } else { self.scale() }
+        self.reading_scale()
     }
 
     /// Pixels per design unit for everything around the text.
@@ -1127,6 +1127,10 @@ impl App {
                 self.text.grow_font(if tool == Tool::Larger { 1 } else { -1 });
                 length > 0
             }
+            Tool::MoreSpacing | Tool::LessSpacing => {
+                self.text.grow_line_spacing(if tool == Tool::MoreSpacing { 1 } else { -1 });
+                !self.text.is_empty()
+            }
             Tool::AlignLeft | Tool::AlignCenter | Tool::AlignRight => {
                 self.text.set_alignment(match tool {
                     Tool::AlignCenter => Align::Center,
@@ -1346,10 +1350,10 @@ impl App {
     // Zoom
 
     /// Applies a zoom change, remembers it and shows the new level.
-    fn change_zoom(&self, change: impl FnOnce(&mut Zoom, bool)) {
+    fn change_zoom(&self, change: impl FnOnce(&mut Zoom)) {
         let before = self.zoom.get();
         let mut zoom = before;
-        change(&mut zoom, self.kind().is_viewer());
+        change(&mut zoom);
         if zoom == before {
             return;
         }
@@ -1364,19 +1368,37 @@ impl App {
     }
 
     pub fn zoom_step(&self, zoom_in: bool) {
-        self.change_zoom(|zoom, reading| zoom.step(reading, zoom_in));
+        self.change_zoom(|zoom| zoom.step(true, zoom_in));
     }
 
     fn zoom_reset(&self) {
-        self.change_zoom(|zoom, reading| zoom.reset(reading));
+        self.change_zoom(|zoom| zoom.reset(true));
     }
 
     /// The preview was zoomed with the mouse or touchpad.
     pub fn preview_zoomed(&self, factor: f64) {
         let app = self.scale();
-        self.change_zoom(|zoom, _| *zoom = Zoom::new(zoom.ui_scale, factor / app));
+        self.change_zoom(|zoom| *zoom = Zoom::new(zoom.ui_scale, factor / app));
         self.preview.set_zoom(self.reading_scale());
     }
+}
+
+fn system_scale() -> f64 {
+    // SAFETY: a query.
+    f64::from(unsafe { GetDpiForSystem() }.max(96)) / 96.0
+}
+
+/// 12345 as "12,345".
+fn grouped(number: usize) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1404,22 +1426,4 @@ mod tests {
         assert_eq!(changed("سلام", "سلام\n"), Some((4, 5)));
         assert_eq!(changed("😀سلام", "😀Hello"), Some((2, 7)));
     }
-}
-
-fn system_scale() -> f64 {
-    // SAFETY: a query.
-    f64::from(unsafe { GetDpiForSystem() }.max(96)) / 96.0
-}
-
-/// 12345 as "12,345".
-fn grouped(number: usize) -> String {
-    let digits = number.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }

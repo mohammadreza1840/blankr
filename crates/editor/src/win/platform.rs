@@ -192,3 +192,95 @@ impl Platform for WinPlatform {
         format!("{:04}-{:02}-{:02}_{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blankr_ui::win::instance;
+    use blankr_ui::win::windows::Win32::Foundation::HWND;
+    use blankr_ui::win::windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use blankr_ui::win::windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+    };
+    use blankr_ui::win::windows::core::w;
+
+    /// A production RichEdit inside an invisible parent, owned by this test thread.
+    struct TestEdit {
+        parent: HWND,
+        edit: RichEdit,
+    }
+
+    impl TestEdit {
+        fn new() -> Self {
+            // SAFETY: the test owns the COM apartment and its windows on this thread.
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+            let parent = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("STATIC"),
+                    w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    240,
+                    120,
+                    None,
+                    None,
+                    Some(instance()),
+                    None,
+                )
+                .unwrap()
+            };
+            let edit = RichEdit::new(parent);
+            edit.detach();
+            Self { parent, edit }
+        }
+    }
+
+    impl Drop for TestEdit {
+        fn drop(&mut self) {
+            // SAFETY: destroying the parent also destroys its child RichEdit.
+            unsafe {
+                DestroyWindow(self.parent).unwrap();
+                CoUninitialize();
+            }
+        }
+    }
+
+    #[test]
+    fn native_spacing_only_content_roundtrips_and_single_spacing_becomes_plain() {
+        let source = TestEdit::new();
+        let text = "First paragraph\nSecond paragraph";
+        source.edit.set_text(text);
+        source.edit.set_base_style(NOTE_FACE, NOTE_FONT_SIZE, TEXT.light);
+        let plain = Content::from_control(&source.edit, true);
+        assert!(!plain.formatted);
+        assert!(plain.rtf.is_none());
+
+        source.edit.select_all();
+        source.edit.grow_line_spacing(5);
+        let spaced = Content::from_control(&source.edit, true);
+        assert_eq!(&*spaced.text, text);
+        assert!(spaced.formatted);
+        assert!(spaced.crlf);
+        let rtf = spaced.rtf.as_deref().expect("line spacing alone must retain RTF");
+
+        let restored = TestEdit::new();
+        assert!(restored.edit.set_rtf(rtf));
+        assert_eq!(restored.edit.text(), text);
+        for at in [0, restored.edit.len()] {
+            restored.edit.set_selection(at, 0);
+            assert_eq!(restored.edit.format().line_spacing, 1.5);
+        }
+        let roundtrip = Content::from_control(&restored.edit, true);
+        assert!(roundtrip.formatted);
+        assert!(roundtrip.rtf.is_some());
+
+        restored.edit.select_all();
+        restored.edit.grow_line_spacing(-5);
+        let single = Content::from_control(&restored.edit, true);
+        assert_eq!(&*single.text, text);
+        assert!(!single.formatted);
+        assert!(single.rtf.is_none(), "single spacing alone must not retain RTF");
+    }
+}

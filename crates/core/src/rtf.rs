@@ -111,11 +111,13 @@ struct State {
     half_points: i32,
     alignment: Alignment,
     right_to_left: bool,
+    line_spacing: i32,
+    multiple_spacing: bool,
     hidden: bool,
 }
 
 /// Whether any of the text is bold, italic, underlined, struck through, resized, moved
-/// from its natural edge, or there is a picture.
+/// from its natural edge, has custom line spacing, or there is a picture.
 pub fn has_formatting(rtf: &[u8], note_points: f64) -> bool {
     let normal = (note_points * 2.0).round() as i32;
     let mut state = State {
@@ -126,13 +128,21 @@ pub fn has_formatting(rtf: &[u8], note_points: f64) -> bool {
         half_points: normal,
         alignment: Alignment::Left,
         right_to_left: false,
+        line_spacing: 0,
+        multiple_spacing: false,
         hidden: false,
     };
     let mut stack = Vec::new();
     let formatted = |s: &State| {
         let natural = if s.right_to_left { Alignment::Right } else { Alignment::Left };
         !s.hidden
-            && (s.bold || s.italic || s.underline || s.strike || s.alignment != natural || s.half_points != normal)
+            && (s.bold
+                || s.italic
+                || s.underline
+                || s.strike
+                || s.alignment != natural
+                || s.half_points != normal
+                || (s.line_spacing != 0 && (!s.multiple_spacing || s.line_spacing != 240)))
     };
     for (token, _) in Tokens::new(rtf) {
         match token {
@@ -164,9 +174,13 @@ pub fn has_formatting(rtf: &[u8], note_points: f64) -> bool {
                     "ql" => state.alignment = Alignment::Left,
                     "rtlpar" => state.right_to_left = true,
                     "ltrpar" => state.right_to_left = false,
+                    "sl" => state.line_spacing = number.unwrap_or(0),
+                    "slmult" => state.multiple_spacing = on,
                     "pard" => {
                         state.alignment = Alignment::Left;
                         state.right_to_left = false;
+                        state.line_spacing = 0;
+                        state.multiple_spacing = false;
                     }
                     "plain" => {
                         state = State {
@@ -363,6 +377,32 @@ mod tests {
             "\\b\\u9731?\\b0 ",
         ] {
             assert!(has_formatting(&doc(body), 11.0), "{body}");
+        }
+    }
+
+    #[test]
+    fn line_spacing_keeps_notes_formatted_until_reset() {
+        for body in [
+            "\\sl264\\slmult1 spaced",
+            "\\sl360\\slmult1 spaced",
+            "\\sl480\\slmult1 spaced",
+            "\\sl240\\slmult0 exact",
+            "\\sl-240\\slmult0 exact",
+            "\\sl360\\slmult1\\rtlpar\\qr \\u1587?",
+            "\\sl360\\slmult1\\par",
+        ] {
+            assert!(has_formatting(&doc(body), 11.0), "{body}");
+        }
+        for body in [
+            "\\sl240\\slmult1 single",
+            "\\sl0\\slmult0 single",
+            "\\sl0\\slmult1 single",
+            "\\sl360\\slmult1\\sl240 single",
+            "\\sl360\\slmult1\\pard single",
+            "{\\sl360\\slmult1 }single",
+            "{\\*\\unknown \\sl360\\slmult1 hidden}single",
+        ] {
+            assert!(!has_formatting(&doc(body), 11.0), "{body}");
         }
     }
 

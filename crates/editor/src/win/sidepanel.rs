@@ -23,6 +23,8 @@ pub enum Tool {
     Underline,
     Larger,
     Smaller,
+    MoreSpacing,
+    LessSpacing,
     AlignLeft,
     AlignCenter,
     AlignRight,
@@ -58,6 +60,8 @@ impl Default for Selection {
                 italic: false,
                 underline: false,
                 size: blankr_core::theme::NOTE_FONT_SIZE,
+                line_spacing: 1.0,
+                mixed_line_spacing: false,
                 alignment: Align::Left,
             },
             checklist: false,
@@ -85,6 +89,7 @@ enum Element {
     Button(Tool, Button),
     Divider,
     Size,
+    Spacing,
 }
 
 /// Which controls exist; the strip is rebuilt only when this changes.
@@ -97,6 +102,7 @@ struct State {
     /// Design-unit positions of dividers and the size label, in pixels.
     dividers: RefCell<Vec<i32>>,
     size_at: Cell<Option<i32>>,
+    spacing_at: Cell<Option<i32>>,
     scroll: Cell<i32>,
     /// Whether some tools are out of sight.
     overflows: Cell<bool>,
@@ -122,6 +128,8 @@ fn appearance(tool: Tool, model: &Model) -> (&'static str, bool, &'static str) {
         Underline => ("\u{E8DC}", format.underline, "Underline (Ctrl+U)"),
         Larger => ("\u{E710}", false, "Larger text"),
         Smaller => ("\u{E738}", false, "Smaller text"),
+        MoreSpacing => ("\u{E710}", false, "Increase line spacing"),
+        LessSpacing => ("\u{E738}", false, "Decrease line spacing"),
         AlignLeft => ("\u{E8E4}", format.alignment == Align::Left, "Align left"),
         AlignCenter => ("\u{E8E3}", format.alignment == Align::Center, "Center"),
         AlignRight => ("\u{E8E2}", format.alignment == Align::Right, "Align right"),
@@ -155,6 +163,8 @@ fn disabled(tool: Tool, model: &Model) -> bool {
     match tool {
         Tool::ZoomIn => model.reading >= READING_RANGE.1,
         Tool::ZoomOut => model.reading <= READING_RANGE.0,
+        Tool::MoreSpacing => !model.selection.format.mixed_line_spacing && model.selection.format.line_spacing >= 3.0,
+        Tool::LessSpacing => !model.selection.format.mixed_line_spacing && model.selection.format.line_spacing <= 1.0,
         _ => false,
     }
 }
@@ -236,6 +246,7 @@ impl SidePanel {
             footer: RefCell::default(),
             dividers: RefCell::default(),
             size_at: Cell::new(None),
+            spacing_at: Cell::new(None),
             scroll: Cell::new(0),
             overflows: Cell::new(false),
             strip: Cell::new(0),
@@ -290,6 +301,17 @@ impl SidePanel {
                     let color = ink(themed(TERTIARY_TEXT));
                     canvas.text(&text, area, &Font::mono(10.0 * scale), color, Align::Center);
                 }
+                if let Some(y) = painted.spacing_at.get() {
+                    let top = y - scroll;
+                    let area = RECT { left: 0, top, right: width, bottom: top + (13.0 * scale).round() as i32 };
+                    let format = model.selection.format;
+                    let text = if format.mixed_line_spacing {
+                        "\u{2014}".to_owned()
+                    } else {
+                        format!("{:.1}\u{00D7}", format.line_spacing)
+                    };
+                    canvas.text(&text, area, &Font::mono(9.0 * scale), ink(themed(TERTIARY_TEXT)), Align::Center);
+                }
             },
             |_, _, _, _| None,
         );
@@ -343,10 +365,13 @@ impl SidePanel {
         let mut layout: Vec<Option<Tool>> = Vec::new();
         let divider = None;
         let mut size_after = None;
+        let mut spacing_after = None;
         if !model.kind.is_viewer() {
             layout.extend([Some(Bold), Some(Italic), Some(Underline), divider, Some(Larger)]);
             size_after = Some(layout.len());
-            layout.extend([Some(Smaller), divider, Some(AlignLeft), Some(AlignCenter), Some(AlignRight), divider]);
+            layout.extend([Some(Smaller), divider, Some(MoreSpacing)]);
+            spacing_after = Some(layout.len());
+            layout.extend([Some(LessSpacing), divider, Some(AlignLeft), Some(AlignCenter), Some(AlignRight), divider]);
             layout.extend([Some(Checklist), Some(NumberedList), divider, Some(LineNumbers), Some(CopyLineBreaks)]);
         } else {
             if model.kind == DocumentKind::Markdown {
@@ -363,6 +388,9 @@ impl SidePanel {
         for (index, item) in layout.into_iter().enumerate() {
             if size_after == Some(index) {
                 tools.push(Element::Size);
+            }
+            if spacing_after == Some(index) {
+                tools.push(Element::Spacing);
             }
             tools.push(match item {
                 Some(tool) => Element::Button(tool, self.button(self.strip.hwnd, tool, model)),
@@ -432,6 +460,7 @@ fn place(state: &State, view: HWND) {
     let footer = state.footer.borrow().clone();
     let mut dividers = Vec::new();
     let mut size_at = None;
+    let mut spacing_at = None;
     // Measured first, so the scroll range is known before anything moves.
     let mut y = px(12.0) + spacing;
     let mut spots = Vec::new();
@@ -454,6 +483,10 @@ fn place(state: &State, view: HWND) {
                 size_at = Some(y);
                 px(13.0)
             }
+            Element::Spacing => {
+                spacing_at = Some(y);
+                px(13.0)
+            }
         };
         y += height + spacing;
     }
@@ -464,6 +497,7 @@ fn place(state: &State, view: HWND) {
     let scroll = state.scroll.get();
     *state.dividers.borrow_mut() = dividers;
     state.size_at.set(size_at);
+    state.spacing_at.set(spacing_at);
     let strip = HWND(state.strip.get() as *mut _);
     move_window(strip, 0, 0, width, above);
     invalidate(strip);
